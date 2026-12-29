@@ -142,7 +142,7 @@ describe("GST-Aware Invoice Checklist Rules & Exact Cent Arithmetic", () => {
     expect(nonGst.documentTitle).not.toBe("TAX INVOICE");
     expect(nonGst.gstCents).toBe(0);
     expect(nonGst.subtotalExclGstCents).toBe(50000);
-    expect(nonGst.xeroTaxType).toBe("GST Free Income");
+    expect(nonGst.xeroTaxType).toBe("BAS Excluded");
     expect(nonGst.expectedBaseUnits).toBe(325_000_000n);
   });
 

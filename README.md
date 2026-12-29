@@ -1,66 +1,73 @@
 # PayABN
 
-**PayABN — Open-source, non-custodial Solana Pay invoicing & payment verification toolkit for Australian merchants (GST-aware draft preparation, Token-2022/SPL verification & Xero-compatible CSV export)**
+**PayABN — Open-source, non-custodial Solana Pay invoicing draft & payment verification toolkit for Australian merchants (Devnet SOL live-verified; SPL/Token-2022 verifier unit-tested; Xero-format CSV export)**
 
-PayABN is an **MIT-licensed, 100% non-custodial** developer and merchant toolkit designed to help prepare GST-aware invoice records (*not endorsed or approved by the Australian Taxation Office*), verify peer-to-peer **Solana Pay** settlements across **AUDD**, **USDG (Token-2022)**, **USDC**, and **SOL**, and export **Xero-compatible** Business Activity Statement (BAS) reconciliation CSVs.
+PayABN is an **MIT-licensed, 100% non-custodial** open-source toolkit designed to help Australian merchants prepare GST-aware invoice drafts (*not endorsed, certified, or approved by the Australian Taxation Office*), run fail-closed on-chain **Solana Pay** verification, and export **Xero-format invoice CSVs**.
+
+> **Current Verification Scope (Honest MVP v0.5.2 Boundary)**:
+> - **Live On-Chain Proof**: 3 real transactions verified end-to-end on **Solana Devnet (Native SOL)** via `scripts/devnet_e2e_proof.mjs`.
+> - **SPL (`AUDD` / `USDC`) & Token-2022 (`USDG`) Verification**: Covered by deterministic unit and adversarial test suites (50+ passing tests including `transferCheckedWithFee`, ATA owner hijack, and fee-shortfall detection). Live **Mainnet** micro-settlement verification across `AUDD`, `USDG (Token-2022)`, and `USDC` is scheduled for **Grant Tranche 1**.
+> - **Xero CSV Export**: Formatted to Xero AU invoice CSV column conventions (`Tax Inclusive` AUD `UnitAmount`); live sandbox import testing into a real Xero AU organisation is scheduled for **Grant Tranche 2**.
 
 ## Architecture Overview
 
 ```mermaid
 flowchart LR
-    A["1. GST-Aware Draft & ABN Check (Integer Cents + Mod-89 / ABR)"] --> B["2. Ephemeral Reference Key + SHA-256 Integrity SPL Memo"]
+    A["1. GST-Aware Draft & ABN Mod-89 / Optional ABR Check"] --> B["2. Ephemeral Reference Key + SHA-256 Integrity SPL Memo"]
     B --> C["3. Non-Custodial Solana Pay QR (Mainnet Key-Control Gate + 15m Lock)"]
     C --> D["4. Hardened Server RPC Proxy (/api/verify-tx) with Redacted 502s"]
-    D --> E["5. Top-Level Instruction & Unique Account Net Balance Verifier"]
-    E --> F["6. Printable A4 Draft / Verified Record + Hardened Xero CSV"]
+    D --> E["5. Fail-Closed 12-State Top-Level & Unique Account Net Balance Verifier"]
+    E --> F["6. Printable A4 Draft / Verified Record + Xero-Format Invoice CSV"]
 ```
 
 ## Built-In Checklist Rules Based on Cited ATO Guidance
 
-PayABN implements **built-in checklist rules based on cited ATO guidance** (reviewed against official Australian Taxation Office and Australian Business Register documentation on **2026-12-29**). All AUD totals, `1/11` GST splits, and token base-unit quotes use integer-cent and `BigInt` arithmetic.
+PayABN provides **built-in draft checklist rules based on cited ATO guidance** (reviewed **2026-12-29**). All AUD totals, `1/11` GST splits, and token quotes use integer-cent and `BigInt` arithmetic.
 
 | Checklist Rule in `src/lib/ato-rules.ts` | Official Reference (Checked 2026-12-29) | Scope Assumptions & Statutory Exceptions Not Automated by This MVP |
 | :--- | :--- | :--- |
-| **1. Tax Invoice Format Threshold (`> A$82.50` incl. GST)** — Applies `TAX INVOICE` header and `total / 11` GST split when `gstRegistered === true` and a valid 11-digit Supplier ABN is supplied (uses `GST RECEIPT (<= A$82.50)` at or below `A$82.50`). | [ATO — Tax invoices](https://www.ato.gov.au/businesses-and-organisations/gst-excise-and-indirect-taxes/gst/tax-invoices) | Being registered for GST does **not** make every supply taxable (GST-free, input-taxed, and mixed taxable/non-taxable supplies exist). This MVP models single-line **wholly taxable (10% GST)** or **non-GST** invoices only. |
-| **2. Non-GST Supplier Header Downgrade** — Locks header to `INVOICE (No GST Charged)` with `A$0.00` GST and Xero `GST Free Income` whenever `gstRegistered === false`. | [ATO — Tax invoices](https://www.ato.gov.au/businesses-and-organisations/gst-excise-and-indirect-taxes/gst/tax-invoices) | Does not evaluate whether a business has crossed the mandatory GST registration turnover threshold (`A$75,000`, or `A$150,000` for non-profits) or industry-specific rules (such as taxi/ride-sourcing). |
-| **3. Potential No-ABN 47% Withholding Risk (`> A$75.00` excl. GST)** — Flags `NO_ABN_WITHHOLDING_WARNING` when no valid 11-digit Supplier ABN is quoted on supplies above `A$75.00` (excl. GST). | [ATO — Tax invoices](https://www.ato.gov.au/businesses-and-organisations/gst-excise-and-indirect-taxes/gst/tax-invoices) · [ABR Lookup](https://abr.business.gov.au/) | Flags *potential* withholding risk only. Statutory exemptions exist under ATO rules (e.g., payments made by private consumers in a domestic capacity, supplies accompanied by a valid *Statement by a supplier*, wholly input-taxed supplies, or certain non-resident supplies). |
-| **4. High-Value Buyer Identity Prompt (`>= A$1,000.00` incl. GST)** — Requires recording Buyer legal/business name or a valid 11-digit Buyer ABN before generating a Solana Pay QR on tax invoices of `A$1,000.00` or more. | [ATO — Tax invoices](https://www.ato.gov.au/businesses-and-organisations/gst-excise-and-indirect-taxes/gst/tax-invoices) | Does not verify whether the buyer is entitled to claim GST input tax credits or automate Recipient Created Tax Invoice (RCTI) agreements. |
+| **1. Tax Invoice Threshold & Draft Check (`> A$82.50` incl. GST)** — Applies `TAX INVOICE` header and `total / 11` GST split when `gstRegistered === true` and a Mod-89 checksum-valid 11-digit Supplier ABN is entered (uses `GST RECEIPT (<= A$82.50)` at or below `A$82.50`; prompts for supplier identity, date, description, and GST amount). | [ATO — Tax invoices](https://www.ato.gov.au/businesses-and-organisations/gst-excise-and-indirect-taxes/gst/tax-invoices) | Being registered for GST does **not** make every supply taxable (GST-free, input-taxed, and mixed supplies exist). This MVP models single-line **wholly taxable (10% GST)** or **non-GST-registered supplier** drafts only. |
+| **2. Non-GST-Registered Supplier Downgrade** — Locks header to `INVOICE (No GST Charged)`, sets GST to `A$0.00`, and maps Xero `TaxType` to **`BAS Excluded`** (distinct from GST-registered `GST Free Income`) whenever `gstRegistered === false`. | [ATO — Registering for GST](https://www.ato.gov.au/businesses-and-organisations/gst-excise-and-indirect-taxes/gst/registering-for-gst) · [ATO — Tax invoices](https://www.ato.gov.au/businesses-and-organisations/gst-excise-and-indirect-taxes/gst/tax-invoices) | Does not evaluate whether a supplier has exceeded mandatory GST turnover thresholds (`A$75,000`, or `A$150,000` for non-profits) or ride-sourcing/taxi exceptions. |
+| **3. Potential No-ABN 47% Withholding Risk (`> A$75.00` excl. GST)** — Flags `NO_ABN_WITHHOLDING_WARNING` when no Mod-89 checksum-valid 11-digit Supplier ABN is provided above `A$75.00` (excl. GST). | [ATO — Withholding if ABN not provided](https://www.ato.gov.au/businesses-and-organisations/hiring-and-paying-your-workers/payg-withholding/payments-you-need-to-withhold-from/withholding-from-suppliers/withholding-if-abn-not-provided) | Flags *potential* risk only. Statutory exemptions exist (e.g., private/domestic payers, valid *Statement by a supplier*, wholly input-taxed supplies, or certain non-resident supplies). |
+| **4. High-Value Buyer Identity Prompt (`>= A$1,000.00` incl. GST)** — Requires Buyer name or Mod-89 checksum-valid 11-digit Buyer ABN before generating a Solana Pay QR on tax invoices `>= A$1,000.00`. | [ATO — Tax invoices (sales of $1,000 or more)](https://www.ato.gov.au/businesses-and-organisations/gst-excise-and-indirect-taxes/gst/tax-invoices) | Does not verify buyer GST input tax credit eligibility or automate Recipient Created Tax Invoice (RCTI) agreements. |
 
 ### ABN Modulus-89 Format Check vs. Live ABR Registry Lookup (`src/lib/abn.ts`)
-- Local validation checks the 11-digit Modulus-89 mathematical formula (`weights = [10, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19]`). When `ABR_GUID` is not configured, the UI displays an explicit amber badge: **`Format Check Only (Mod-89) — Not verified against live ABR for Active/GST status`**.
-- When a free GUID from [ABR Web Services](https://abr.business.gov.au/Tools/WebServices) is configured in `ABR_GUID`, `/api/abn-lookup` queries live registry status, verifies that the returned ABN matches the requested ABN, and reports `"Unknown"` rather than fabricating `"Active"` if entity status is omitted.
+- Local validation verifies the 11-digit Modulus-89 checksum only (`weights = [10, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19]`). A passing checksum does **not** prove an ABN exists, is active, or is GST-registered.
+- When `ABR_GUID` is unset, both `/api/abn-lookup` and the UI display an explicit amber warning: **`Format Check Only (Mod-89) — Not verified against live ABR for Active/GST status`**.
+- When a free GUID from [ABR Web Services](https://abr.business.gov.au/Tools/WebServices) is configured in `ABR_GUID`, `/api/abn-lookup` queries live registry status, rejects mismatched ABNs, and reports `"Unknown"` if entity status is omitted.
 
-## Hardened Payment Verification & Security Architecture
+## Hardened Payment Verification & Trust Model
 
-### 1. Mainnet Funds-Safety Gates (`P0-01`)
-- The merchant recipient field defaults to empty (`""`) and is cleared automatically on every network switch.
-- Keyless Devnet demo addresses (`DEMO_ONLY_DEVNET_RECIPIENTS`) and core Solana program addresses (`11111111111111111111111111111111`, SPL Token, Token-2022, Memo) are blocked on Mainnet at the UI, `buildSolanaPayUrl`, and `/api/verify-tx` layers.
-- Generating a Mainnet Solana Pay QR requires ticking an explicit confirmation checkbox: *`I confirm I control the private keys for this Mainnet recipient wallet`*.
-- Clicking any scenario in the top **Read-Only Devnet Proof Sandbox** inspects live Devnet RPC data in an isolated drawer without altering the user's invoice form below.
+### 1. Verification Trust Model (Stateless Non-Custodial Boundary)
+Because PayABN runs with **no centralized backend database**:
+- `/api/verify-tx` proves that a specific on-chain Solana transaction satisfies the caller-supplied invoice expectation (`network`, `recipient`, `tokenSymbol`, `expectedBaseUnits`, `reference`, `expectedMemo`, `issuedAt`, `expiresAt`, `requiredCommitment`).
+- **Merchant Integrity Controls**: Merchants must treat the original invoice draft (unique ephemeral `reference` + deterministic `expectedMemo` + locked quote) as their source of truth. In the workbench UI:
+  1. `computeInvoiceFingerprint` hashes all payment **and** export-visible identity fields (`network`, `invoiceNo`, `recipient`, `tokenSymbol`, `expectedBaseUnits`, `reference`, `expectedMemo`, `totalAudCents`, `gstCents`, `supplierName`, `buyerName`, `buyerAbn`, `description`). Editing any field unconditionally aborts in-flight RPC requests and clears prior verification state.
+  2. **Hard Duplicate-Settlement Block**: Recording the same `(network, txSignature)` against a second distinct `invoiceNo` in the local ledger is explicitly blocked (`handleSaveToLedger`).
+  3. **FX Valuation Reference**: In v0.5.2, `audToTokenRate` is a user-editable reference snapshot locked for 15 minutes (`REFERENCE_SNAPSHOT` / `MANUAL_OVERRIDE`); automated read-only market FX feed integration is scheduled for Grant Tranche 1.
 
-### 2. Fail-Closed 12-State Payment Verification Engine (`src/lib/solana-verifier.ts`)
-- **Top-Level Transfer Binding Only**: **MVP enforces top-level transfer instruction binding to prevent CPI spoofing.** Transfers appearing solely inside `meta.innerInstructions` cannot inherit a parent wrapper's `reference` key and are rejected as `REFERENCE_UNBOUND`.
-- **Fail-Closed Instruction Account Metadata**: Transaction-wide `message.accountKeys` fallback is disabled. If raw compiled instruction account indices are unavailable (or a v0 Address Lookup Table cannot be resolved), verification fails closed (`REFERENCE_UNBOUND`). The `reference` key must appear as a distinct trailing read-only account and cannot collide with mandatory business accounts (`source`, `destination`, `mint`, or `authority`).
-- **Account-Level Unique Net Balance Aggregation**: Net balance increase (`post - pre`) is counted **at most once per unique `(programId, mint, destinationAccount)`** across the transaction, defeating multi-instruction shared-delta inflation, self-transfers (`source === destination`), negative net balance movements (`post < pre`), and missing `pre/post` balance metadata (`INSUFFICIENT_EVIDENCE`).
-- **Token-2022 & Transfer-Fee Awareness**: Supports Native SOL, Classic SPL Token (`Tokenkeg...`), and **Token-2022 (`TokenzQd...`)** (`transfer`, `transferChecked`, and `transferCheckedWithFee`). Any Token-2022 transfer fee reducing the merchant's net `postTokenBalances - preTokenBalances` below `expectedBaseUnits` is caught as `UNDERPAID`.
-- **Strict Canonical ATA & Owner Check**: For SPL and Token-2022 transfers, `destinationAccount` must match the merchant's canonical Associated Token Account **and** `postTokenBalances.owner` must equal `expectedRecipient` (reassigned ATA ownership is rejected as `WRONG_RECIPIENT`).
-- **Finality & Time-Window Enforcement**: Mainnet requests default to `finalized` commitment (Devnet defaults to `confirmed`) without fabricating missing RPC signature statuses. When `expiresAt` or `issuedAt` is supplied, `tx.blockTime === null` fails closed (`INSUFFICIENT_EVIDENCE`), historical transactions predating `issuedAt` are rejected, and late payments after the 15-minute quote lock return `EXPIRED`.
+### 2. Mainnet Funds-Safety Gates
+- Merchant recipient defaults to empty (`""`) and resets on every network switch.
+- Keyless Devnet demo addresses and core Solana program addresses (`11111111111111111111111111111111`, SPL Token, Token-2022, Memo) are blocked on Mainnet across UI, `buildSolanaPayUrl`, and `/api/verify-tx`.
+- Generating a Mainnet QR requires explicitly ticking *`I confirm I control the private keys for this Mainnet recipient wallet`*.
+- Clicking any scenario in the top **Read-Only Devnet Proof Sandbox** opens an isolated drawer without touching the merchant invoice form.
 
-### 3. On-Chain Memo Structure & Privacy / Entropy Disclosure (`src/lib/memo.ts`)
-- Memo format: `PAYABN:v1:<invoiceNo>:<sha256_first16_hex>`
-- Canonical SHA-256 preimage:
-  `abn|invoiceNo|totalAudCents|gstCents|tokenSymbol|expectedBaseUnits|issuedAtIso`
-- **Important Privacy & Entropy Notice**:
-  1. Customer names, emails, street addresses, and supply descriptions are excluded from the preimage, **but `<invoiceNo>` is published in plaintext on-chain** inside the SPL Memo. Always use opaque invoice numbers (never embed customer names or email handles in `invoiceNo`).
-  2. The 64-bit truncated SHA-256 hash is an **integrity / tamper-detection commitment**, not a zero-knowledge hiding scheme: because invoice fields (known ABN, standard pricing, and timestamp) have bounded entropy without a secret salt, a counterparty or observer who knows candidate parameters can test guesses against the digest.
+### 3. Fail-Closed 12-State Payment Verification Engine (`src/lib/solana-verifier.ts`)
+- **Top-Level Transfer Binding Only**: Rejects CPI inner transfers (`meta.innerInstructions`) from inheriting parent wrapper references (`REFERENCE_UNBOUND`).
+- **Default Strict Raw Instruction Accounts**: `requireRawInstructionAccounts` defaults to `true`. Missing raw compiled instruction accounts or unresolved v0 Address Lookup Tables fail closed (`REFERENCE_UNBOUND`). `reference` must be a trailing extra account distinct from `source`, `destination`, `mint`, and `authority`.
+- **Account-Level Unique Net Balance Aggregation**: Net increase (`post - pre`) is credited at most once per unique `(programId, mint, destinationAccount)`. Self-transfers (`source === destination`), negative/zero net balance deltas, missing `pre/post` balance metadata, or missing `preTokenBalances` without a top-level ATA `create`/`createIdempotent` instruction in the same transaction all fail closed as `INSUFFICIENT_EVIDENCE`.
+- **Token-2022 & Transfer-Fee Awareness**: Supports Native SOL, Classic SPL Token (`Tokenkeg...`), and **Token-2022 (`TokenzQd...`)** (`transfer`, `transferChecked`, `transferCheckedWithFee`). Any transfer fee that lowers net merchant receipt below `expectedBaseUnits` returns `UNDERPAID`.
+- **Strict Canonical ATA & Owner Check**: Requires both `destinationAccount === canonicalAta` **and** `postTokenBalances.owner === expectedRecipient` (reassigned owner returns `WRONG_RECIPIENT`).
+- **Finality & Time Window**: Mainnet defaults to `finalized`; missing RPC status is never fabricated; `blockTime === null` fails closed (`INSUFFICIENT_EVIDENCE`); transactions predating `issuedAt` are rejected; post-expiry settlements return `EXPIRED`.
 
-### 4. Snapshot-Bound Draft vs. Verified Exports (`src/lib/export.ts`)
-- Every form state computes a deterministic `invoiceFingerprint`. Editing any field immediately invalidates prior verification results and cancels stale in-flight RPC requests.
-- **Two Export Modes**:
-  - **Verified Mode**: Unlocked only when a `VERIFIED_PAID` report matches the active `invoiceFingerprint`. Marks `[Verified On-Chain: ...]` with the confirmed transaction signature.
-  - **Draft / Unpaid Mode**: Unpaid, expired, or anomalous invoices are stamped `DRAFT / UNPAID` in both CSV and printable A4 views (never emitting `"Settled"`).
-  - **Devnet Watermark**: All `devnet` exports prepend `DEVNET TEST RECORD — NOT FOR TAX FILING`.
-- Xero CSV `UnitAmount` values are exported in **AUD on a Tax Inclusive basis** (select *Tax Inclusive* during Xero invoice CSV import), with strict `YYYY-MM-DD` calendar validation and spreadsheet formula-injection neutralization (`=`, `+`, `-`, `@`, `TAB`, `CR`).
+### 4. On-Chain Memo Structure & Privacy / Entropy Disclosure (`src/lib/memo.ts`)
+- Format: `PAYABN:v1:<invoiceNo>:<sha256_first16_hex>`
+- Preimage: `abn|invoiceNo|totalAudCents|gstCents|tokenSymbol|expectedBaseUnits|issuedAtIso`
+- **Privacy & Entropy Warning**: Customer names, emails, and descriptions are excluded from the preimage, **but `<invoiceNo>` is permanently public plaintext on-chain** — always use opaque invoice numbers (never embed customer PII). Because the 64-bit truncated hash is unsalted, it serves as an integrity commitment rather than zero-knowledge privacy; an observer knowing candidate parameters can test guesses against the digest.
+
+### 5. Local Storage, Backup & Export Warnings (`src/lib/export.ts`)
+- **Browser `localStorage` Warning**: Saved invoice history lives solely in the local browser (`localStorage`, capped at 100 entries, JSON import validated against schema and `<= 512 KB`). Clearing browser data deletes local history, and shared/public computers may expose saved records to other users. Export JSON backups and verified CSV/PDF records regularly — Australian business tax records generally require **5-year retention**.
+- **Draft vs. Verified Exports**: Unpaid/anomalous invoices export with explicit `DRAFT / UNPAID` markings (never `"Settled"`). Devnet exports are watermarked `DEVNET TEST RECORD — NOT FOR TAX FILING`. Xero CSV `UnitAmount` is exported in AUD **Tax Inclusive** format with strict `YYYY-MM-DD` date validation and spreadsheet formula-injection neutralization (`=`, `+`, `-`, `@`, `TAB`, `CR`).
 
 ## On-Chain Verified Official Token Registry (`src/lib/tokens.ts`)
 
@@ -74,44 +81,32 @@ PayABN implements **built-in checklist rules based on cited ATO guidance** (revi
 | Devnet | **USDC** | `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` | `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA` | 6 | Classic SPL Token (Circle Official Devnet USDC) |
 | Devnet | **SOL** | `native` | `11111111111111111111111111111111` | 9 | System Program Native Devnet SOL |
 
-## Current Testing Scope & Live Solana Devnet Proof Transactions
+## Live Solana Devnet On-Chain Proof Transactions (Native SOL)
 
-**Honest Verification Scope Boundary**:
-- **Live On-Chain E2E Proof**: The 3 real blockchain transactions below execute end-to-end on **Solana Devnet using Native SOL** (`scripts/devnet_e2e_proof.mjs`).
-- **SPL & Token-2022 Coverage**: Mainnet `AUDD` (Classic SPL) and `USDG` (**Token-2022**, including `transferCheckedWithFee`, ATA ownership hijacking, and fee-shortfall detection) are verified through deterministic unit and adversarial test suites (`tests/solana-verifier.test.ts`). Live Mainnet micro-settlement E2E runs across `AUDD` and `USDG` are scheduled as the first engineering milestone of Grant Tranche 1 ([Solana Foundation Australia Grants](https://superteam.fun/earn/grants/australia-grants)).
+Broadcast and confirmed on **Solana Devnet** by `scripts/devnet_e2e_proof.mjs` (ephemeral in-memory keys; zero private keys stored; all RPC error logs redacted):
 
 | Scenario & Invoice | Expected / Observed Status | Real Devnet Tx Signature & Explorer Links | Ephemeral Reference Pubkey | Integrity SPL Memo (SHA-256) |
 | :--- | :--- | :--- | :--- | :--- |
-| **INV-AU-DEV-101** (Verified Paid (Exact + SHA-256 Memo)) | `VERIFIED_PAID` / `VERIFIED_PAID` | [`3R9S3JDhq1...ZWVKNgVC`](https://explorer.solana.com/tx/3R9S3JDhq1MYQtZktWQYdEkQ8wLCbaBQ14m26i5gcbNmt7zQyRvJakbf4YnhufaJAbpgNaxkVDwM5LPbZWVKNgVC?cluster=devnet) ([Solscan](https://solscan.io/tx/3R9S3JDhq1MYQtZktWQYdEkQ8wLCbaBQ14m26i5gcbNmt7zQyRvJakbf4YnhufaJAbpgNaxkVDwM5LPbZWVKNgVC?cluster=devnet)) | `GdEi5q8NxjVubqDF4e6tBXQ2DLGYmVAiEaeX9wA7cdmY` | `PAYABN:v1:INV-AU-DEV-101:a04ad0b2585f74a6` |
-| **INV-AU-DEV-102** (Underpaid Anomaly (-20% Shortfall)) | `UNDERPAID` / `UNDERPAID` | [`4NPEgbVbHx...EEzHBpLv`](https://explorer.solana.com/tx/4NPEgbVbHxh6Z8DjBcsUniBxP5N9Pow8yCcjBHqV2d26NAB6rjQzfBehxVPQmQMuzpa5LkQ8zC1J3xzyEEzHBpLv?cluster=devnet) ([Solscan](https://solscan.io/tx/4NPEgbVbHxh6Z8DjBcsUniBxP5N9Pow8yCcjBHqV2d26NAB6rjQzfBehxVPQmQMuzpa5LkQ8zC1J3xzyEEzHBpLv?cluster=devnet)) | `AnjwmN2qFZwgWsY7q4SMKfpi2Tqi4rT4o2J1zT1LoNk4` | `PAYABN:v1:INV-AU-DEV-102:51f19a52e3986654` |
-| **INV-AU-DEV-103** (Wrong Recipient Spoof Attempt) | `WRONG_RECIPIENT` / `WRONG_RECIPIENT` | [`4MHGyG939U...k9K6abcV`](https://explorer.solana.com/tx/4MHGyG939UuRGiAwsAnw7fK19B2Xr65Ko18esgj3rDh7WA8GKqyuvRAiKfejJR6fEtE5cs3MepYrxocCk9K6abcV?cluster=devnet) ([Solscan](https://solscan.io/tx/4MHGyG939UuRGiAwsAnw7fK19B2Xr65Ko18esgj3rDh7WA8GKqyuvRAiKfejJR6fEtE5cs3MepYrxocCk9K6abcV?cluster=devnet)) | `E5Kqv22hgBeCVaTUYrWubfG5wok1bJETx33aYGZLWn9` | `PAYABN:v1:INV-AU-DEV-103:dd877d87aac6add5` |
+| **INV-AU-DEV-101** (Verified Paid) | `VERIFIED_PAID` / `VERIFIED_PAID` | [`3R9S3JDhq1...ZWVKNgVC`](https://explorer.solana.com/tx/3R9S3JDhq1MYQtZktWQYdEkQ8wLCbaBQ14m26i5gcbNmt7zQyRvJakbf4YnhufaJAbpgNaxkVDwM5LPbZWVKNgVC?cluster=devnet) ([Solscan](https://solscan.io/tx/3R9S3JDhq1MYQtZktWQYdEkQ8wLCbaBQ14m26i5gcbNmt7zQyRvJakbf4YnhufaJAbpgNaxkVDwM5LPbZWVKNgVC?cluster=devnet)) | `GdEi5q8NxjVubqDF4e6tBXQ2DLGYmVAiEaeX9wA7cdmY` | `PAYABN:v1:INV-AU-DEV-101:a04ad0b2585f74a6` |
+| **INV-AU-DEV-102** (Underpaid -20%) | `UNDERPAID` / `UNDERPAID` | [`4NPEgbVbHx...EEzHBpLv`](https://explorer.solana.com/tx/4NPEgbVbHxh6Z8DjBcsUniBxP5N9Pow8yCcjBHqV2d26NAB6rjQzfBehxVPQmQMuzpa5LkQ8zC1J3xzyEEzHBpLv?cluster=devnet) ([Solscan](https://solscan.io/tx/4NPEgbVbHxh6Z8DjBcsUniBxP5N9Pow8yCcjBHqV2d26NAB6rjQzfBehxVPQmQMuzpa5LkQ8zC1J3xzyEEzHBpLv?cluster=devnet)) | `AnjwmN2qFZwgWsY7q4SMKfpi2Tqi4rT4o2J1zT1LoNk4` | `PAYABN:v1:INV-AU-DEV-102:51f19a52e3986654` |
+| **INV-AU-DEV-103** (Wrong Recipient) | `WRONG_RECIPIENT` / `WRONG_RECIPIENT` | [`4MHGyG939U...k9K6abcV`](https://explorer.solana.com/tx/4MHGyG939UuRGiAwsAnw7fK19B2Xr65Ko18esgj3rDh7WA8GKqyuvRAiKfejJR6fEtE5cs3MepYrxocCk9K6abcV?cluster=devnet) ([Solscan](https://solscan.io/tx/4MHGyG939UuRGiAwsAnw7fK19B2Xr65Ko18esgj3rDh7WA8GKqyuvRAiKfejJR6fEtE5cs3MepYrxocCk9K6abcV?cluster=devnet)) | `E5Kqv22hgBeCVaTUYrWubfG5wok1bJETx33aYGZLWn9` | `PAYABN:v1:INV-AU-DEV-103:dd877d87aac6add5` |
 
-Full signatures for direct CLI / RPC inspection:
-- **INV-AU-DEV-101 (`VERIFIED_PAID`)**: `3R9S3JDhq1MYQtZktWQYdEkQ8wLCbaBQ14m26i5gcbNmt7zQyRvJakbf4YnhufaJAbpgNaxkVDwM5LPbZWVKNgVC`
-- **INV-AU-DEV-102 (`UNDERPAID`)**: `4NPEgbVbHxh6Z8DjBcsUniBxP5N9Pow8yCcjBHqV2d26NAB6rjQzfBehxVPQmQMuzpa5LkQ8zC1J3xzyEEzHBpLv`
-- **INV-AU-DEV-103 (`WRONG_RECIPIENT`)**: `4MHGyG939UuRGiAwsAnw7fK19B2Xr65Ko18esgj3rDh7WA8GKqyuvRAiKfejJR6fEtE5cs3MepYrxocCk9K6abcV`
-
-## Quickstart & Verification Commands
+## Quickstart, Security & Verification Commands
 
 ```bash
-cp .env.example .env.local   # Optional: configure ABR_GUID / private RPC endpoints
+cp .env.example .env.local   # Optional: configure ABR_GUID / server-side RPC endpoints
 npm install
-npx tsc --noEmit
+npx tsc --noEmit --incremental false
 npm test
 npm run build
 npm start
 ```
 
-To broadcast a fresh set of 3 live Solana Devnet proof transactions (logs redact RPC paths/keys and print hostname only):
-```bash
-node scripts/devnet_e2e_proof.mjs
-```
+See [SECURITY.md](./SECURITY.md) for data-flow privacy disclosures, `.npmrc` hygiene, and our transparent `npm audit --omit=dev` transitive dependency report.
 
 ## Non-Custodial & Regulatory Boundary Disclaimer
 
-PayABN is an **open-source, 100% non-custodial developer toolkit** designed to help prepare GST-aware invoice records. **PayABN is not endorsed, certified, or approved by the Australian Taxation Office (ATO).** All Solana Pay transfers settle peer-to-peer directly between payer and merchant wallets; PayABN never holds, escrows, routes, or controls user funds or private keys.
-
-Nothing in this repository or user interface constitutes tax or BAS agent services under the **Tax Practitioners Board (TPB)** framework, legal advice, or financial product advice under an **Australian Financial Services Licence (AFSL)**. Australian business tax records generally require 5-year retention — verify your invoicing, GST, and PAYG withholding obligations with a qualified Australian accountant.
+PayABN is an **open-source, 100% non-custodial developer toolkit** designed to help prepare GST-aware invoice records. **PayABN is not endorsed, certified, or approved by the Australian Taxation Office (ATO).** Software outputs are drafts and checklists for general information only and do **not** constitute registered **Tax Practitioners Board (TPB)** tax/BAS agent advice, legal advice, or financial product advice under an **Australian Financial Services Licence (AFSL)**. Stablecoins (`AUDD`, `USDG`, `USDC`) carry issuer, redemption, de-peg, and FX valuation risks that remain solely with the user. Verify all tax and BAS obligations with a qualified Australian accountant.
 
 ## License
 

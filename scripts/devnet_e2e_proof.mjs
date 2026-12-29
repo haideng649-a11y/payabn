@@ -46,6 +46,25 @@ function getRedactedRpcHostname(rawUrl) {
   }
 }
 
+export function redactLogMessage(raw) {
+  const str =
+    raw instanceof Error
+      ? raw.message
+      : typeof raw === "string"
+        ? raw
+        : "Execution error";
+  return str
+    .replace(/https?:\/\/[^\s"'<>]+/gi, (matched) => {
+      try {
+        return `[REDACTED_URL:${new URL(matched).hostname}]`;
+      } catch {
+        return "[REDACTED_URL]";
+      }
+    })
+    .replace(/(api[-_]?key|token|auth|secret|guid)=([^&\s"']+)/gi, "$1=[REDACTED]")
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]");
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -131,9 +150,7 @@ async function requestDevnetFunding(connection, payerPubkey) {
     } catch (err) {
       const waitMs = 3000 * Math.pow(2, attempt);
       console.warn(
-        `[Funding] Attempt ${attempt + 1} warning: ${
-          err instanceof Error ? err.message : "faucet request error"
-        }`
+        `[Funding] Attempt ${attempt + 1} warning: ${redactLogMessage(err)}`
       );
       if (attempt < 2) {
         await sleep(waitMs);
@@ -511,10 +528,12 @@ export const DEMO_ONLY_DEVNET_RECIPIENTS: ReadonlySet<string> = new Set([
   }
 }
 
-main().catch((err) => {
-  console.error(
-    "\n[PayABN E2E FAILED]",
-    err instanceof Error ? err.message : "Execution error"
-  );
-  process.exit(1);
-});
+const isDirectRun =
+  process.argv[1] && path.resolve(process.argv[1]) === __filename;
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error("\n[PayABN E2E FAILED]", redactLogMessage(err));
+    process.exit(1);
+  });
+}

@@ -323,7 +323,7 @@ function evaluateExtraReferenceBinding(opts: {
     return { bound: false, collision: true, missingMetadata: false };
   }
 
-  // 1. Authoritative raw compiled instruction account list
+  // 1. Authoritative raw compiled instruction account list (required by default — fail-closed)
   if (Array.isArray(rawAccountsAtIndex)) {
     const trailingExtraAccounts = rawAccountsAtIndex.slice(
       mandatoryAccountCount
@@ -339,7 +339,7 @@ function evaluateExtraReferenceBinding(opts: {
     return { bound: false, collision: false, missingMetadata: true };
   }
 
-  // 2. Explicit `accounts` array attached directly on instruction object
+  // Only reachable when a caller explicitly opts out via `requireRawInstructionAccounts: false`
   const directAccounts = (ix as unknown as { accounts?: unknown[] }).accounts;
   if (Array.isArray(directAccounts)) {
     const normalized = directAccounts.map(toPubkeyStr);
@@ -354,26 +354,51 @@ function evaluateExtraReferenceBinding(opts: {
     };
   }
 
-  // 3. For SPL / Token-2022 jsonParsed instructions, Solana's token parser serializes trailing keys
-  // beyond the mandatory 3 (transfer) or 4 (transferChecked / transferCheckedWithFee) accounts into `info.signers`
-  if (
-    allowParsedSignersFallback &&
-    ix.parsed &&
-    typeof ix.parsed === "object"
-  ) {
-    const info = (ix.parsed as { info?: Record<string, unknown> }).info;
-    if (info && Array.isArray(info.signers)) {
-      const trailingSigners = info.signers.map(toPubkeyStr).filter(Boolean);
-      return {
-        bound: trailingSigners.includes(expectedReference),
-        collision: false,
-        missingMetadata: false,
-      };
+  // Fail-closed: never consult global message.accountKeys or parsed.info.signers fallback
+  return { bound: false, collision: false, missingMetadata: true };
+}
+
+const ASSOCIATED_TOKEN_PROGRAM_ID =
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+
+/**
+ * Verifies whether a top-level instruction explicitly created `destinationAccount` in the same transaction.
+ * Required before treating a missing `preTokenBalances` entry as `0n` (prevents accepting truncated RPC metadata).
+ */
+function hasDestinationCreationProof(
+  tx: ParsedTransactionWithMeta,
+  destinationAccount: string
+): boolean {
+  for (const ix of tx.transaction.message.instructions) {
+    if (!isParsedInstruction(ix) || !ix.parsed || typeof ix.parsed !== "object") {
+      continue;
+    }
+    const programId = toPubkeyStr(ix.programId);
+    const parsedObj = ix.parsed as {
+      type?: string;
+      info?: Record<string, unknown>;
+    };
+    const ixType = parsedObj.type ?? "";
+    const info = parsedObj.info ?? {};
+
+    if (
+      (programId === ASSOCIATED_TOKEN_PROGRAM_ID ||
+        ix.program === "spl-associated-token-account") &&
+      (ixType === "create" || ixType === "createIdempotent") &&
+      toPubkeyStr(info.account) === destinationAccount
+    ) {
+      return true;
+    }
+
+    if (
+      (programId === SYSTEM_PROGRAM_ID || ix.program === "system") &&
+      (ixType === "createAccount" || ixType === "createAccountWithSeed") &&
+      toPubkeyStr(info.newAccount) === destinationAccount
+    ) {
+      return true;
     }
   }
-
-  // Fail-closed: never consult global message.accountKeys
-  return { bound: false, collision: false, missingMetadata: true };
+  return false;
 }
 
 function hasCpiInnerTransfer(tx: ParsedTransactionWithMeta): boolean {
@@ -450,7 +475,8 @@ export function verifySolanaPayment(
   input: PaymentVerificationInput
 ): PaymentVerificationReport {
   const { expectation, tx, rawInstructionAccounts } = input;
-  const requireRaw = input.requireRawInstructionAccounts ?? false;
+  // P0-04: Default strict fail-closed — require authoritative raw compiled instruction accounts
+  const requireRaw = input.requireRawInstructionAccounts ?? true;
   // P0-05.1: Mainnet defaults to 'finalized', Devnet defaults to 'confirmed'
   const requiredCommitment: "confirmed" | "finalized" =
     expectation.requiredCommitment ??
@@ -801,9 +827,13 @@ export function verifySolanaPayment(
         const postParsed = parseNonNegativeBigIntString(
           postDestBal.uiTokenAmount?.amount
         );
+        // P0-02: Missing preTokenBalances is only treated as 0n when this transaction proves
+        // the destination ATA was newly created in the same transaction; otherwise fail-closed.
         const preParsed = preDestBal
           ? parseNonNegativeBigIntString(preDestBal.uiTokenAmount?.amount)
-          : 0n;
+          : hasDestinationCreationProof(tx, destinationAccount)
+            ? 0n
+            : null;
 
         if (
           postParsed !== null &&
@@ -1194,21 +1224,24 @@ export function verifySolanaPayment(
       : anyMissingRawMeta
         ? "Missing raw instruction account metadata (fail-closed): cannot verify instruction-level reference binding."
         : "Reference public key is missing from the top-level transfer instruction's trailing accounts.";
-  } else if (anyUnsafeNumeric || !allHaveBalanceProof) {
-    status = "INSUFFICIENT_EVIDENCE";
-    summary =
-      "Insufficient on-chain balance evidence: pre/post balance metadata is missing or outside safe integer bounds (fail-closed).";
   } else if (
+    anyUnsafeNumeric ||
+    !allHaveBalanceProof ||
     allSelfTransfers ||
-    verifiedNetBaseUnits < expectation.expectedBaseUnits
+    (sawNonPositiveNetDelta && verifiedNetBaseUnits === 0n)
   ) {
-    status = "UNDERPAID";
+    status = "INSUFFICIENT_EVIDENCE";
     summary = allSelfTransfers
-      ? "Self-transfer rejected: source and destination accounts are identical (0 net payment inflow)."
-      : `Underpaid: net credited balance is ${actualFormatted}, below expected ${expectedFormatted} (shortfall ${formatBaseUnits(
-          expectation.expectedBaseUnits - verifiedNetBaseUnits,
-          tokenConfig.decimals
-        )} ${tokenConfig.symbol}).`;
+      ? "Insufficient payment evidence: self-transfer rejected (source and destination accounts are identical; 0 net payment inflow)."
+      : sawNonPositiveNetDelta && verifiedNetBaseUnits === 0n
+        ? "Insufficient payment evidence: merchant net account balance delta was zero or negative across this transaction."
+        : "Insufficient on-chain balance evidence: pre/post balance metadata is missing, unverified for new ATA creation, or outside safe integer bounds (fail-closed).";
+  } else if (verifiedNetBaseUnits < expectation.expectedBaseUnits) {
+    status = "UNDERPAID";
+    summary = `Underpaid: net credited balance is ${actualFormatted}, below expected ${expectedFormatted} (shortfall ${formatBaseUnits(
+      expectation.expectedBaseUnits - verifiedNetBaseUnits,
+      tokenConfig.decimals
+    )} ${tokenConfig.symbol}).`;
   } else if (verifiedNetBaseUnits > expectation.expectedBaseUnits) {
     status = "OVERPAID";
     summary = `Overpaid: net credited balance is ${actualFormatted}, exceeding invoice quote ${expectedFormatted} by ${formatBaseUnits(

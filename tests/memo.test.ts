@@ -74,7 +74,7 @@ describe("SHA-256 On-Chain Integrity Memo & Invoice Snapshot Fingerprint", () =>
     expect(memo).not.toContain("59116151136");
   });
 
-  it("P0-06: invalidates invoice snapshot fingerprint whenever any critical field changes", () => {
+  it("P0-06: invalidates invoice snapshot fingerprint whenever any critical or export-visible identity field changes", () => {
     const baseSnap = {
       network: "devnet" as const,
       invoiceNo: "INV-001",
@@ -85,6 +85,10 @@ describe("SHA-256 On-Chain Integrity Memo & Invoice Snapshot Fingerprint", () =>
       expectedMemo: "PAYABN:v1:INV-001:a04ad0b2585f74a6",
       totalAudCents: 11000,
       gstCents: 1000,
+      supplierName: "Sydney Solana Studio Pty Ltd",
+      buyerName: "Melbourne Roasters Pty Ltd",
+      buyerAbn: "48 123 123 124",
+      description: "Solana Pay Integration Sprint",
     };
     const fp1 = computeInvoiceFingerprint(baseSnap);
     expect(computeInvoiceFingerprint({ ...baseSnap })).toBe(fp1);
@@ -96,6 +100,18 @@ describe("SHA-256 On-Chain Integrity Memo & Invoice Snapshot Fingerprint", () =>
     ).not.toBe(fp1);
     expect(
       computeInvoiceFingerprint({ ...baseSnap, invoiceNo: "INV-002" })
+    ).not.toBe(fp1);
+    expect(
+      computeInvoiceFingerprint({ ...baseSnap, supplierName: "Other Studio Pty Ltd" })
+    ).not.toBe(fp1);
+    expect(
+      computeInvoiceFingerprint({ ...baseSnap, buyerName: "Different Buyer Pty Ltd" })
+    ).not.toBe(fp1);
+    expect(
+      computeInvoiceFingerprint({ ...baseSnap, buyerAbn: "59 116 151 136" })
+    ).not.toBe(fp1);
+    expect(
+      computeInvoiceFingerprint({ ...baseSnap, description: "Modified Service Scope" })
     ).not.toBe(fp1);
   });
 });

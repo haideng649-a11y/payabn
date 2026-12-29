@@ -194,10 +194,14 @@ export interface InvoiceSnapshotFingerprintInput {
   expectedMemo: string;
   totalAudCents: number;
   gstCents: number;
+  supplierName?: string;
+  buyerName?: string;
+  buyerAbn?: string;
+  description?: string;
 }
 
 /**
- * Computes a deterministic snapshot fingerprint across all payment-critical invoice parameters (P0-06).
+ * Computes a deterministic snapshot fingerprint across all payment-critical and export-visible invoice parameters (P0-06).
  * Used by the UI and exporter to invalidate stale verification reports immediately upon any form edit.
  */
 export function computeInvoiceFingerprint(
@@ -213,6 +217,10 @@ export function computeInvoiceFingerprint(
     input.expectedMemo.trim(),
     String(input.totalAudCents),
     String(input.gstCents),
+    (input.supplierName ?? "").trim(),
+    (input.buyerName ?? "").trim(),
+    (input.buyerAbn ?? "").replace(/\s+/g, "").trim(),
+    (input.description ?? "").trim(),
   ].join("|");
   return sha256Hex(raw);
 }

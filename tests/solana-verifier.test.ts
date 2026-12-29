@@ -486,7 +486,30 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
       },
     } as unknown as ParsedTransactionWithMeta;
 
+    const auddRawAccounts = [
+      [payerAuddAta, auddToken.mint, merchantAuddAta, payer, reference],
+      [payer],
+    ];
+
     const auddReport = verifySolanaPayment({
+      expectation: {
+        network: "mainnet",
+        recipient: merchant,
+        tokenSymbol: "AUDD",
+        expectedBaseUnits: 110_000_000n,
+        reference,
+        expectedMemo: auddMemo,
+        expiresAt,
+      },
+      tx: auddTx,
+      rawInstructionAccounts: auddRawAccounts,
+      confirmationStatus: "finalized",
+    });
+    expect(auddReport.status).toBe("VERIFIED_PAID");
+    expect(auddReport.tokenStandard).toBe("spl-token");
+
+    // P0-04: Omitting rawInstructionAccounts on SPL transfer MUST fail-closed by default (no requireRaw flag needed!)
+    const auddMissingRaw = verifySolanaPayment({
       expectation: {
         network: "mainnet",
         recipient: merchant,
@@ -499,8 +522,8 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
       tx: auddTx,
       confirmationStatus: "finalized",
     });
-    expect(auddReport.status).toBe("VERIFIED_PAID");
-    expect(auddReport.tokenStandard).toBe("spl-token");
+    expect(auddMissingRaw.verified).toBe(false);
+    expect(auddMissingRaw.status).toBe("REFERENCE_UNBOUND");
 
     const wrongMintReport = verifySolanaPayment({
       expectation: {
@@ -511,6 +534,7 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
         reference,
       },
       tx: auddTx,
+      rawInstructionAccounts: auddRawAccounts,
       confirmationStatus: "finalized",
     });
     expect(wrongMintReport.status).toBe("WRONG_MINT");
@@ -538,7 +562,7 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
     });
     expect(res.verified).toBe(false);
     expect(res.status).not.toBe("VERIFIED_PAID");
-    expect(res.status).toBe("UNDERPAID");
+    expect(res.status).toBe("INSUFFICIENT_EVIDENCE");
   });
 
   it("P0-02(b): rejects SPL self-transfer (source ATA === destination ATA)", () => {
@@ -633,10 +657,13 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
         reference,
       },
       tx: selfSplTx,
+      rawInstructionAccounts: [
+        [merchantAta, usdc.mint, merchantAta, merchant, reference],
+      ],
       confirmationStatus: "confirmed",
     });
     expect(res.verified).toBe(false);
-    expect(res.status).toBe("UNDERPAID");
+    expect(res.status).toBe("INSUFFICIENT_EVIDENCE");
   });
 
   it("P0-02(c): counts destination account net balance delta ONLY ONCE across multiple transfer instructions", () => {
@@ -728,7 +755,7 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
     });
 
     expect(res.verified).toBe(false);
-    expect(res.status).toBe("UNDERPAID");
+    expect(res.status).toBe("INSUFFICIENT_EVIDENCE");
     expect(res.actualBaseUnits).toBe("0");
   });
 
@@ -831,6 +858,10 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
         },
       }) as unknown as ParsedTransactionWithMeta;
 
+    const feeRawAccounts = [
+      [payerUsdgAta, devnetUsdg.mint, merchantUsdgAta, payer, reference],
+    ];
+
     // Gross = 65.00 USDG, but 1% fee leaves net 64.35 USDG -> UNDERPAID!
     const shortAfterFee = verifySolanaPayment({
       expectation: {
@@ -841,6 +872,7 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
         reference,
       },
       tx: makeFeeTx("65000000", "64350000"),
+      rawInstructionAccounts: feeRawAccounts,
       confirmationStatus: "confirmed",
     });
     expect(shortAfterFee.status).toBe("UNDERPAID");
@@ -857,9 +889,163 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
         reference,
       },
       tx: makeFeeTx("65656566", "65000000"),
+      rawInstructionAccounts: feeRawAccounts,
       confirmationStatus: "confirmed",
     });
     expect(exactNetAfterFee.status).toBe("VERIFIED_PAID");
+
+    // P0-04: Omitting rawInstructionAccounts on Token-2022 transferCheckedWithFee fails closed by default
+    const missingRawToken2022 = verifySolanaPayment({
+      expectation: {
+        network: "devnet",
+        recipient: merchant,
+        tokenSymbol: "USDG",
+        expectedBaseUnits: 65_000_000n,
+        reference,
+      },
+      tx: makeFeeTx("65656566", "65000000"),
+      confirmationStatus: "confirmed",
+    });
+    expect(missingRawToken2022.verified).toBe(false);
+    expect(missingRawToken2022.status).toBe("REFERENCE_UNBOUND");
+  });
+
+  it("P0-02(f2): rejects missing preTokenBalances without ATA creation proof, and accepts when top-level ATA createIdempotent proves new account", () => {
+    const devnetUsdg = TOKEN_REGISTRY.devnet.USDG!;
+    const payerAta = getAssociatedTokenAddressSync(
+      new PublicKey(devnetUsdg.mint),
+      new PublicKey(payer),
+      true,
+      new PublicKey(TOKEN_2022_PROGRAM_ID)
+    ).toBase58();
+    const merchantAta = getAssociatedTokenAddressSync(
+      new PublicKey(devnetUsdg.mint),
+      new PublicKey(merchant),
+      true,
+      new PublicKey(TOKEN_2022_PROGRAM_ID)
+    ).toBase58();
+
+    const makeNoPreTx = (includeAtaCreate: boolean) => {
+      const instructions: unknown[] = [];
+      const rawAccounts: string[][] = [];
+      if (includeAtaCreate) {
+        instructions.push({
+          program: "spl-associated-token-account",
+          programId: new PublicKey(
+            "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+          ),
+          parsed: {
+            type: "createIdempotent",
+            info: {
+              account: merchantAta,
+              mint: devnetUsdg.mint,
+              source: payer,
+              wallet: merchant,
+            },
+          },
+        });
+        rawAccounts.push([payer, merchantAta, merchant, devnetUsdg.mint]);
+      }
+      instructions.push({
+        program: "spl-token-2022",
+        programId: new PublicKey(TOKEN_2022_PROGRAM_ID),
+        parsed: {
+          type: "transferChecked",
+          info: {
+            source: payerAta,
+            mint: devnetUsdg.mint,
+            destination: merchantAta,
+            multisigAuthority: payer,
+            signers: [reference],
+            tokenAmount: {
+              amount: "65000000",
+              decimals: 6,
+              uiAmountString: "65",
+            },
+          },
+        },
+      });
+      rawAccounts.push([payerAta, devnetUsdg.mint, merchantAta, payer, reference]);
+
+      const tx = {
+        slot: 350_550_000,
+        blockTime: validBlockTime,
+        transaction: {
+          signatures: ["5NoPreBalProofSig111111111111111111111111111111"],
+          message: {
+            accountKeys: [
+              payer,
+              payerAta,
+              merchantAta,
+              devnetUsdg.mint,
+              reference,
+            ].map((k, idx) => ({
+              pubkey: new PublicKey(k),
+              signer: idx === 0,
+              writable: idx < 3,
+            })),
+            instructions,
+            recentBlockhash: "11111111111111111111111111111111",
+          },
+        },
+        meta: {
+          err: null,
+          fee: 5000,
+          preBalances: [100_000_000, 2074080, 0, 1_000_000, 0],
+          postBalances: [97_920_920, 2074080, 2074080, 1_000_000, 0],
+          innerInstructions: [],
+          preTokenBalances: [], // Destination entry omitted!
+          postTokenBalances: [
+            {
+              accountIndex: 2,
+              mint: devnetUsdg.mint,
+              owner: merchant,
+              programId: TOKEN_2022_PROGRAM_ID,
+              uiTokenAmount: {
+                amount: "65000000",
+                decimals: 6,
+                uiAmount: 65,
+                uiAmountString: "65",
+              },
+            },
+          ],
+        },
+      } as unknown as ParsedTransactionWithMeta;
+
+      return { tx, rawAccounts };
+    };
+
+    const withoutCreate = makeNoPreTx(false);
+    const rejected = verifySolanaPayment({
+      expectation: {
+        network: "devnet",
+        recipient: merchant,
+        tokenSymbol: "USDG",
+        expectedBaseUnits: 65_000_000n,
+        reference,
+      },
+      tx: withoutCreate.tx,
+      rawInstructionAccounts: withoutCreate.rawAccounts,
+      confirmationStatus: "confirmed",
+    });
+    expect(rejected.verified).toBe(false);
+    expect(rejected.status).toBe("INSUFFICIENT_EVIDENCE");
+
+    const withCreate = makeNoPreTx(true);
+    const accepted = verifySolanaPayment({
+      expectation: {
+        network: "devnet",
+        recipient: merchant,
+        tokenSymbol: "USDG",
+        expectedBaseUnits: 65_000_000n,
+        reference,
+      },
+      tx: withCreate.tx,
+      rawInstructionAccounts: withCreate.rawAccounts,
+      confirmationStatus: "confirmed",
+    });
+    expect(accepted.verified).toBe(true);
+    expect(accepted.status).toBe("VERIFIED_PAID");
   });
 
   it("P0-02(g): fails closed (INSUFFICIENT_EVIDENCE) when pre/postTokenBalances or SOL pre/postBalances are missing", () => {
@@ -957,6 +1143,9 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
         reference,
       },
       tx: missingTokenMetaTx,
+      rawInstructionAccounts: [
+        [payerAta, devnetUsdg.mint, merchantAta, payer, reference],
+      ],
       confirmationStatus: "confirmed",
     });
     expect(splRes.verified).toBe(false);
@@ -1065,6 +1254,9 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
         reference,
       },
       tx: hijackedOwnerTx,
+      rawInstructionAccounts: [
+        [payerAta, usdc.mint, merchantCanonicalAta, payer, reference],
+      ],
       confirmationStatus: "confirmed",
     });
     expect(res.verified).toBe(false);

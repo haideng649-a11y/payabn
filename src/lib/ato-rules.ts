@@ -20,7 +20,7 @@ export type InvoiceDocumentTitle =
   | "GST RECEIPT (<= A$82.50)"
   | "INVOICE (No GST Charged)";
 
-export type XeroTaxType = "GST on Income" | "GST Free Income";
+export type XeroTaxType = "GST on Income" | "BAS Excluded";
 
 export type QuoteRateSource = "REFERENCE_SNAPSHOT" | "MANUAL_OVERRIDE";
 
@@ -297,9 +297,10 @@ export function evaluateAtoInvoice(
   const quotedAt = new Date(nowMs).toISOString();
   const expiresAt = new Date(nowMs + ttlMs).toISOString();
 
+  // Non-GST-registered suppliers map to 'BAS Excluded' in Xero AU (distinct from GST-registered 'GST Free Income')
   const xeroTaxType: XeroTaxType = input.gstRegistered
     ? "GST on Income"
-    : "GST Free Income";
+    : "BAS Excluded";
 
   return {
     canIssue: blockers.length === 0,

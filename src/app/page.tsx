@@ -463,7 +463,7 @@ export default function PayAbnWorkbenchPage() {
   const mainnetKeyGatePassed =
     network !== "mainnet" || mainnetKeyControlConfirmed;
 
-  // P0-06.1: Deterministic invoice snapshot fingerprint
+  // P0-06.1: Deterministic invoice snapshot fingerprint covering all payment & export-visible identity fields
   const currentInvoiceFingerprint = useMemo(
     () =>
       computeInvoiceFingerprint({
@@ -476,6 +476,10 @@ export default function PayAbnWorkbenchPage() {
         expectedMemo,
         totalAudCents: atoEval.totalAudCents,
         gstCents: atoEval.gstCents,
+        supplierName,
+        buyerName,
+        buyerAbn,
+        description,
       }),
     [
       network,
@@ -487,19 +491,23 @@ export default function PayAbnWorkbenchPage() {
       atoEval.gstCents,
       referencePubkey,
       expectedMemo,
+      supplierName,
+      buyerName,
+      buyerAbn,
+      description,
     ]
   );
 
-  // P0-06.2: Immediately clear stale boundVerification whenever fingerprint changes
+  // P0-06.2: Unconditionally cancel any pending verification request and clear boundVerification on EVERY fingerprint change
+  const prevFingerprintRef = useRef<string>(currentInvoiceFingerprint);
   useEffect(() => {
-    if (
-      boundVerification &&
-      boundVerification.fingerprint !== currentInvoiceFingerprint
-    ) {
+    if (prevFingerprintRef.current !== currentInvoiceFingerprint) {
+      prevFingerprintRef.current = currentInvoiceFingerprint;
       cancelPendingVerification();
       setBoundVerification(null);
+      setVerifyError(null);
     }
-  }, [boundVerification, currentInvoiceFingerprint, cancelPendingVerification]);
+  }, [currentInvoiceFingerprint, cancelPendingVerification]);
 
   const activeVerificationReport: PaymentVerificationReport | null =
     boundVerification?.fingerprint === currentInvoiceFingerprint
@@ -632,7 +640,7 @@ export default function PayAbnWorkbenchPage() {
       setDescription("UI Design Deliverables (Non-GST Registered)");
       setAmountAudInput("500.00");
       setNoticeBanner(
-        "Non-GST supplier preset loaded: header set to 'INVOICE (No GST Charged)' and Xero 'GST Free Income'."
+        "Non-GST supplier preset loaded: header set to 'INVOICE (No GST Charged)' and Xero 'BAS Excluded'."
       );
     } else if (preset === "high_value_lock") {
       setNetwork("devnet");

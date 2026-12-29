@@ -71,7 +71,7 @@ describe("Xero AU CSV Export, Draft/Devnet Watermarking & Formula Injection Hard
         totalAudCents: 50000,
         gstCents: 0,
         subtotalExclGstCents: 50000,
-        xeroTaxType: "GST Free Income",
+        xeroTaxType: "BAS Excluded",
         network: "devnet",
         tokenSymbol: "USDC",
         quotedTokenAmountFormatted: "325.00",
@@ -101,7 +101,7 @@ describe("Xero AU CSV Export, Draft/Devnet Watermarking & Formula Injection Hard
     expect(lines[2]).toContain("DRAFT / UNPAID");
     expect(lines[2]).not.toContain("Settled");
     expect(lines[2]).toContain(
-      ",500.00,200,GST Free Income,AUD,DEVNET-TEST:DRAFT-UNPAID:INV-2026-002"
+      ",500.00,200,BAS Excluded,AUD,DEVNET-TEST:DRAFT-UNPAID:INV-2026-002"
     );
   });
 });

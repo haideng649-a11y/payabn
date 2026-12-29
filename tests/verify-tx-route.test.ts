@@ -151,4 +151,16 @@ describe("POST /api/verify-tx Hardened Route Validation & Error Redaction (P0-05
     expect(rawText).not.toContain("SUPER_SECRET_RPC_KEY_98765");
     expect(rawText).not.toContain("private-solana-node.internal.example");
   });
+
+  it("P0-07: redacts simulated RPC credentials and Bearer tokens in E2E script error logger", async () => {
+    const { redactLogMessage } = await import("../scripts/devnet_e2e_proof.mjs");
+    const leaked = new Error(
+      "RPC failed at https://rpc.helius.example/v0/?api-key=SECRET_KEY_12345 with Authorization: Bearer eyJhbGciOi.secret.token"
+    );
+    const sanitized = redactLogMessage(leaked);
+    expect(sanitized).toContain("[REDACTED_URL:rpc.helius.example]");
+    expect(sanitized).not.toContain("SECRET_KEY_12345");
+    expect(sanitized).not.toContain("eyJhbGciOi");
+    expect(sanitized).toContain("Bearer [REDACTED]");
+  });
 });
