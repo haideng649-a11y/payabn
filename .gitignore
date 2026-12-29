@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+node_modules/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Environment variables & secrets (keep .env.example tracked)
+.env*
+!.env.example
+*.pem
+*.key
+*-keypair.json
+/id.json
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+
+# Local internal review & build briefs (excluded from public open-source repo)
+/GEMINI_BUILD_BRIEF.md
+/GEMINI_P0_FIX_BRIEF.md
+/BUILD_REPORT.md

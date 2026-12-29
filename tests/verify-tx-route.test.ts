@@ -1,0 +1,154 @@
+import { NextRequest } from "next/server";
+import { Keypair } from "@solana/web3.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { POST } from "../src/app/api/verify-tx/route";
+import { DEMO_ONLY_DEVNET_RECIPIENTS } from "../src/lib/demo-fixtures";
+
+function buildJsonRequest(rawBody: string): NextRequest {
+  return new NextRequest("https://payabn.example/api/verify-tx", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: rawBody,
+  });
+}
+
+describe("POST /api/verify-tx Hardened Route Validation & Error Redaction (P0-05)", () => {
+  const validRecipient = Keypair.generate().publicKey.toBase58();
+  const validReference = Keypair.generate().publicKey.toBase58();
+  const originalEnv = process.env.SOLANA_DEVNET_RPC;
+
+  afterEach(() => {
+    process.env.SOLANA_DEVNET_RPC = originalEnv;
+    vi.restoreAllMocks();
+  });
+
+  it("rejects null JSON body, arrays, and malformed JSON with HTTP 400", async () => {
+    const nullRes = await POST(buildJsonRequest("null"));
+    expect(nullRes.status).toBe(400);
+
+    const arrRes = await POST(buildJsonRequest("[]"));
+    expect(arrRes.status).toBe(400);
+
+    const badJsonRes = await POST(buildJsonRequest("{bad-json"));
+    expect(badJsonRes.status).toBe(400);
+  });
+
+  it("rejects invalid requiredCommitment values instead of silently downgrading", async () => {
+    const res = await POST(
+      buildJsonRequest(
+        JSON.stringify({
+          network: "mainnet",
+          recipient: validRecipient,
+          tokenSymbol: "USDC",
+          expectedBaseUnits: "1000000",
+          reference: validReference,
+          requiredCommitment: "processed",
+        })
+      )
+    );
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toContain("requiredCommitment");
+  });
+
+  it("rejects malformed expiresAt and issuedAt ISO timestamps with HTTP 400", async () => {
+    const badExpiry = await POST(
+      buildJsonRequest(
+        JSON.stringify({
+          network: "devnet",
+          recipient: validRecipient,
+          tokenSymbol: "SOL",
+          expectedBaseUnits: "11000000",
+          reference: validReference,
+          expiresAt: "2026-02-30T12:00:00Z",
+        })
+      )
+    );
+    expect(badExpiry.status).toBe(400);
+
+    const badIssued = await POST(
+      buildJsonRequest(
+        JSON.stringify({
+          network: "devnet",
+          recipient: validRecipient,
+          tokenSymbol: "SOL",
+          expectedBaseUnits: "11000000",
+          reference: validReference,
+          issuedAt: "not-an-iso-timestamp",
+        })
+      )
+    );
+    expect(badIssued.status).toBe(400);
+  });
+
+  it("rejects expectedBaseUnits exceeding u64 max (18446744073709551615) or <= 0 with HTTP 400", async () => {
+    const overU64 = await POST(
+      buildJsonRequest(
+        JSON.stringify({
+          network: "devnet",
+          recipient: validRecipient,
+          tokenSymbol: "SOL",
+          expectedBaseUnits: "18446744073709551616", // u64 max + 1
+          reference: validReference,
+        })
+      )
+    );
+    expect(overU64.status).toBe(400);
+
+    const zeroAmt = await POST(
+      buildJsonRequest(
+        JSON.stringify({
+          network: "devnet",
+          recipient: validRecipient,
+          tokenSymbol: "SOL",
+          expectedBaseUnits: "0",
+          reference: validReference,
+        })
+      )
+    );
+    expect(zeroAmt.status).toBe(400);
+  });
+
+  it("P0-01: rejects keyless demo Devnet wallet on Mainnet at the API layer with HTTP 400", async () => {
+    const demoWallet = Array.from(DEMO_ONLY_DEVNET_RECIPIENTS)[0]!;
+    const res = await POST(
+      buildJsonRequest(
+        JSON.stringify({
+          network: "mainnet",
+          recipient: demoWallet,
+          tokenSymbol: "AUDD",
+          expectedBaseUnits: "110000000",
+          reference: validReference,
+        })
+      )
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it("redacts sensitive RPC URLs and API keys from HTTP 502 error responses", async () => {
+    const secretUrl =
+      "https://private-solana-node.internal.example/v2/?api-key=SUPER_SECRET_RPC_KEY_98765";
+    process.env.SOLANA_DEVNET_RPC = secretUrl;
+
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(
+      new Error(`Fetch failed against ${secretUrl}: 401 Unauthorized`)
+    );
+
+    const res = await POST(
+      buildJsonRequest(
+        JSON.stringify({
+          network: "devnet",
+          recipient: validRecipient,
+          tokenSymbol: "SOL",
+          expectedBaseUnits: "11000000",
+          reference: validReference,
+        })
+      )
+    );
+
+    expect(res.status).toBe(502);
+    const rawText = await res.text();
+    expect(rawText).not.toContain("SUPER_SECRET_RPC_KEY_98765");
+    expect(rawText).not.toContain("private-solana-node.internal.example");
+  });
+});
