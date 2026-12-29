@@ -6,7 +6,7 @@ PayABN is an **MIT-licensed, 100% non-custodial** open-source toolkit designed t
 
 > **Current Verification Scope (Honest MVP v0.5.2 Boundary)**:
 > - **Live On-Chain Proof**: 3 real transactions verified end-to-end on **Solana Devnet (Native SOL)** via `scripts/devnet_e2e_proof.mjs`.
-> - **SPL (`AUDD` / `USDC`) & Token-2022 (`USDG`) Verification**: Covered by deterministic unit and adversarial test suites (50+ passing tests including `transferCheckedWithFee`, ATA owner hijack, and fee-shortfall detection). Live **Mainnet** micro-settlement verification across `AUDD`, `USDG (Token-2022)`, and `USDC` is scheduled for **Grant Tranche 1**.
+> - **SPL (`AUDD` / `USDC`) & Token-2022 (`USDG`) Verification**: Covered by deterministic unit and adversarial test suites (7 test files, **54/54 passing tests** including `transferCheckedWithFee`, ATA owner hijack, pre-existing ATA `createIdempotent` rejection, and fee-shortfall detection). Live **Mainnet** micro-settlement verification across `AUDD`, `USDG (Token-2022)`, and `USDC` is scheduled for **Grant Tranche 1**.
 > - **Xero CSV Export**: Formatted to Xero AU invoice CSV column conventions (`Tax Inclusive` AUD `UnitAmount`); live sandbox import testing into a real Xero AU organisation is scheduled for **Grant Tranche 2**.
 
 ## Architecture Overview
@@ -42,7 +42,7 @@ PayABN provides **built-in draft checklist rules based on cited ATO guidance** (
 Because PayABN runs with **no centralized backend database**:
 - `/api/verify-tx` proves that a specific on-chain Solana transaction satisfies the caller-supplied invoice expectation (`network`, `recipient`, `tokenSymbol`, `expectedBaseUnits`, `reference`, `expectedMemo`, `issuedAt`, `expiresAt`, `requiredCommitment`).
 - **Merchant Integrity Controls**: Merchants must treat the original invoice draft (unique ephemeral `reference` + deterministic `expectedMemo` + locked quote) as their source of truth. In the workbench UI:
-  1. `computeInvoiceFingerprint` hashes all payment **and** export-visible identity fields (`network`, `invoiceNo`, `recipient`, `tokenSymbol`, `expectedBaseUnits`, `reference`, `expectedMemo`, `totalAudCents`, `gstCents`, `supplierName`, `buyerName`, `buyerAbn`, `description`). Editing any field unconditionally aborts in-flight RPC requests and clears prior verification state.
+  1. `computeInvoiceFingerprint` hashes all 17 payment and export-visible draft fields (`network`, `invoiceNo`, `recipient`, `tokenSymbol`, `expectedBaseUnits`, `reference`, `expectedMemo`, `totalAudCents`, `gstCents`, `supplierName`, `supplierAbn`, `gstRegistered`, `buyerName`, `buyerAbn`, `description`, `audToTokenRate`, `issuedDateIso`). Editing any field unconditionally aborts in-flight RPC requests and clears prior verification state.
   2. **Hard Duplicate-Settlement Block**: Recording the same `(network, txSignature)` against a second distinct `invoiceNo` in the local ledger is explicitly blocked (`handleSaveToLedger`).
   3. **FX Valuation Reference**: In v0.5.2, `audToTokenRate` is a user-editable reference snapshot locked for 15 minutes (`REFERENCE_SNAPSHOT` / `MANUAL_OVERRIDE`); automated read-only market FX feed integration is scheduled for Grant Tranche 1.
 
@@ -55,7 +55,7 @@ Because PayABN runs with **no centralized backend database**:
 ### 3. Fail-Closed 12-State Payment Verification Engine (`src/lib/solana-verifier.ts`)
 - **Top-Level Transfer Binding Only**: Rejects CPI inner transfers (`meta.innerInstructions`) from inheriting parent wrapper references (`REFERENCE_UNBOUND`).
 - **Default Strict Raw Instruction Accounts**: `requireRawInstructionAccounts` defaults to `true`. Missing raw compiled instruction accounts or unresolved v0 Address Lookup Tables fail closed (`REFERENCE_UNBOUND`). `reference` must be a trailing extra account distinct from `source`, `destination`, `mint`, and `authority`.
-- **Account-Level Unique Net Balance Aggregation**: Net increase (`post - pre`) is credited at most once per unique `(programId, mint, destinationAccount)`. Self-transfers (`source === destination`), negative/zero net balance deltas, missing `pre/post` balance metadata, or missing `preTokenBalances` without a top-level ATA `create`/`createIdempotent` instruction in the same transaction all fail closed as `INSUFFICIENT_EVIDENCE`.
+- **Account-Level Unique Net Balance Aggregation**: Net increase (`post - pre`) is credited at most once per unique `(programId, mint, destinationAccount)`. Self-transfers (`source === destination`), negative/zero net balance deltas, missing `pre/post` balance metadata, or missing `preTokenBalances` without **both** a top-level ATA/account creation instruction **and** physical zero-lamport prior state (`preBalances[destIdx] === 0 && postBalances[destIdx] > 0`) all fail closed as `INSUFFICIENT_EVIDENCE`.
 - **Token-2022 & Transfer-Fee Awareness**: Supports Native SOL, Classic SPL Token (`Tokenkeg...`), and **Token-2022 (`TokenzQd...`)** (`transfer`, `transferChecked`, `transferCheckedWithFee`). Any transfer fee that lowers net merchant receipt below `expectedBaseUnits` returns `UNDERPAID`.
 - **Strict Canonical ATA & Owner Check**: Requires both `destinationAccount === canonicalAta` **and** `postTokenBalances.owner === expectedRecipient` (reassigned owner returns `WRONG_RECIPIENT`).
 - **Finality & Time Window**: Mainnet defaults to `finalized`; missing RPC status is never fabricated; `blockTime === null` fails closed (`INSUFFICIENT_EVIDENCE`); transactions predating `issuedAt` are rejected; post-expiry settlements return `EXPIRED`.
@@ -83,7 +83,7 @@ Because PayABN runs with **no centralized backend database**:
 
 ## Live Solana Devnet On-Chain Proof Transactions (Native SOL)
 
-Broadcast and confirmed on **Solana Devnet** by `scripts/devnet_e2e_proof.mjs` (ephemeral in-memory keys; zero private keys stored; all RPC error logs redacted):
+Broadcast and confirmed on **Solana Devnet** by `scripts/devnet_e2e_proof.mjs` (ephemeral in-memory Devnet test keys generated locally during script run only — zero private keys persisted; RPC URLs, query credentials, and Bearer tokens redacted from error logs):
 
 | Scenario & Invoice | Expected / Observed Status | Real Devnet Tx Signature & Explorer Links | Ephemeral Reference Pubkey | Integrity SPL Memo (SHA-256) |
 | :--- | :--- | :--- | :--- | :--- |

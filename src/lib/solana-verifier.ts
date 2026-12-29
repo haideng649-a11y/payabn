@@ -362,13 +362,33 @@ const ASSOCIATED_TOKEN_PROGRAM_ID =
   "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 
 /**
- * Verifies whether a top-level instruction explicitly created `destinationAccount` in the same transaction.
- * Required before treating a missing `preTokenBalances` entry as `0n` (prevents accepting truncated RPC metadata).
+ * Verifies whether a top-level instruction explicitly created `destinationAccount` in the same transaction
+ * AND the destination account had zero lamports prior to the transaction (`preBalances[destIdx] === 0 && postBalances[destIdx] > 0`).
+ * Both conditions are required because `createIdempotent` succeeds even on pre-existing ATAs.
  */
 function hasDestinationCreationProof(
   tx: ParsedTransactionWithMeta,
-  destinationAccount: string
+  destinationAccount: string,
+  destIdx: number | undefined
 ): boolean {
+  if (
+    destIdx === undefined ||
+    !Array.isArray(tx.meta?.preBalances) ||
+    !Array.isArray(tx.meta?.postBalances)
+  ) {
+    return false;
+  }
+  const preLamports = tx.meta!.preBalances[destIdx];
+  const postLamports = tx.meta!.postBalances[destIdx];
+  if (
+    !Number.isSafeInteger(preLamports) ||
+    !Number.isSafeInteger(postLamports) ||
+    preLamports !== 0 ||
+    postLamports <= 0
+  ) {
+    return false;
+  }
+
   for (const ix of tx.transaction.message.instructions) {
     if (!isParsedInstruction(ix) || !ix.parsed || typeof ix.parsed !== "object") {
       continue;
@@ -828,10 +848,10 @@ export function verifySolanaPayment(
           postDestBal.uiTokenAmount?.amount
         );
         // P0-02: Missing preTokenBalances is only treated as 0n when this transaction proves
-        // the destination ATA was newly created in the same transaction; otherwise fail-closed.
+        // the destination ATA was newly created in this tx (creation instruction + preBalances === 0 -> postBalances > 0).
         const preParsed = preDestBal
           ? parseNonNegativeBigIntString(preDestBal.uiTokenAmount?.amount)
-          : hasDestinationCreationProof(tx, destinationAccount)
+          : hasDestinationCreationProof(tx, destinationAccount, destIdx)
             ? 0n
             : null;
 

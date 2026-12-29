@@ -86,9 +86,13 @@ describe("SHA-256 On-Chain Integrity Memo & Invoice Snapshot Fingerprint", () =>
       totalAudCents: 11000,
       gstCents: 1000,
       supplierName: "Sydney Solana Studio Pty Ltd",
+      supplierAbn: "59 116 151 136",
+      gstRegistered: true,
       buyerName: "Melbourne Roasters Pty Ltd",
       buyerAbn: "48 123 123 124",
       description: "Solana Pay Integration Sprint",
+      audToTokenRate: "0.0001",
+      issuedDateIso: "2026-12-29T09:00:00.000Z",
     };
     const fp1 = computeInvoiceFingerprint(baseSnap);
     expect(computeInvoiceFingerprint({ ...baseSnap })).toBe(fp1);
@@ -105,6 +109,12 @@ describe("SHA-256 On-Chain Integrity Memo & Invoice Snapshot Fingerprint", () =>
       computeInvoiceFingerprint({ ...baseSnap, supplierName: "Other Studio Pty Ltd" })
     ).not.toBe(fp1);
     expect(
+      computeInvoiceFingerprint({ ...baseSnap, supplierAbn: "48 123 123 124" })
+    ).not.toBe(fp1);
+    expect(
+      computeInvoiceFingerprint({ ...baseSnap, gstRegistered: false })
+    ).not.toBe(fp1);
+    expect(
       computeInvoiceFingerprint({ ...baseSnap, buyerName: "Different Buyer Pty Ltd" })
     ).not.toBe(fp1);
     expect(
@@ -112,6 +122,12 @@ describe("SHA-256 On-Chain Integrity Memo & Invoice Snapshot Fingerprint", () =>
     ).not.toBe(fp1);
     expect(
       computeInvoiceFingerprint({ ...baseSnap, description: "Modified Service Scope" })
+    ).not.toBe(fp1);
+    expect(
+      computeInvoiceFingerprint({ ...baseSnap, audToTokenRate: "0.0002" })
+    ).not.toBe(fp1);
+    expect(
+      computeInvoiceFingerprint({ ...baseSnap, issuedDateIso: "2026-12-30T09:00:00.000Z" })
     ).not.toBe(fp1);
   });
 });

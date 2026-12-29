@@ -1,7 +1,10 @@
 {
   "name": "payabn",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "description": "PayABN — Open-source, non-custodial Solana Pay invoicing & payment verification toolkit for Australian merchants (GST-aware draft preparation, Token-2022/SPL verification & Xero-compatible CSV export)",
   "license": "MIT",
   "scripts": {

@@ -61,8 +61,11 @@ export function redactLogMessage(raw) {
         return "[REDACTED_URL]";
       }
     })
-    .replace(/(api[-_]?key|token|auth|secret|guid)=([^&\s"']+)/gi, "$1=[REDACTED]")
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]");
+    .replace(
+      /([?&;\s]|^)((?:x-)?(?:api[-_]?key|apikey|key|token|auth|secret|guid|password|pwd)\s*=\s*)([^\s&"'<>]+)/gi,
+      "$1$2[REDACTED]"
+    )
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]");
 }
 
 function sleep(ms) {

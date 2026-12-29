@@ -195,9 +195,13 @@ export interface InvoiceSnapshotFingerprintInput {
   totalAudCents: number;
   gstCents: number;
   supplierName?: string;
+  supplierAbn?: string;
+  gstRegistered?: boolean;
   buyerName?: string;
   buyerAbn?: string;
   description?: string;
+  audToTokenRate?: string;
+  issuedDateIso?: string;
 }
 
 /**
@@ -218,9 +222,13 @@ export function computeInvoiceFingerprint(
     String(input.totalAudCents),
     String(input.gstCents),
     (input.supplierName ?? "").trim(),
+    (input.supplierAbn ?? "").replace(/\s+/g, "").trim(),
+    input.gstRegistered === undefined ? "" : String(input.gstRegistered),
     (input.buyerName ?? "").trim(),
     (input.buyerAbn ?? "").replace(/\s+/g, "").trim(),
     (input.description ?? "").trim(),
+    (input.audToTokenRate ?? "").trim(),
+    (input.issuedDateIso ?? "").trim(),
   ].join("|");
   return sha256Hex(raw);
 }

@@ -925,7 +925,7 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
       new PublicKey(TOKEN_2022_PROGRAM_ID)
     ).toBase58();
 
-    const makeNoPreTx = (includeAtaCreate: boolean) => {
+    const makeNoPreTx = (includeAtaCreate: boolean, preExistingAta = false) => {
       const instructions: unknown[] = [];
       const rawAccounts: string[][] = [];
       if (includeAtaCreate) {
@@ -991,8 +991,20 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
         meta: {
           err: null,
           fee: 5000,
-          preBalances: [100_000_000, 2074080, 0, 1_000_000, 0],
-          postBalances: [97_920_920, 2074080, 2074080, 1_000_000, 0],
+          preBalances: [
+            100_000_000,
+            2074080,
+            preExistingAta ? 2074080 : 0,
+            1_000_000,
+            0,
+          ],
+          postBalances: [
+            preExistingAta ? 99_995_000 : 97_920_920,
+            2074080,
+            2074080,
+            1_000_000,
+            0,
+          ],
           innerInstructions: [],
           preTokenBalances: [], // Destination entry omitted!
           postTokenBalances: [
@@ -1015,7 +1027,7 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
       return { tx, rawAccounts };
     };
 
-    const withoutCreate = makeNoPreTx(false);
+    const withoutCreate = makeNoPreTx(false, false);
     const rejected = verifySolanaPayment({
       expectation: {
         network: "devnet",
@@ -1031,7 +1043,25 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
     expect(rejected.verified).toBe(false);
     expect(rejected.status).toBe("INSUFFICIENT_EVIDENCE");
 
-    const withCreate = makeNoPreTx(true);
+    // Pre-existing ATA (preBalances > 0) with createIdempotent + missing preTokenBalances MUST ALSO FAIL CLOSED!
+    const preExistingWithIdempotent = makeNoPreTx(true, true);
+    const rejectedPreExisting = verifySolanaPayment({
+      expectation: {
+        network: "devnet",
+        recipient: merchant,
+        tokenSymbol: "USDG",
+        expectedBaseUnits: 65_000_000n,
+        reference,
+      },
+      tx: preExistingWithIdempotent.tx,
+      rawInstructionAccounts: preExistingWithIdempotent.rawAccounts,
+      confirmationStatus: "confirmed",
+    });
+    expect(rejectedPreExisting.verified).toBe(false);
+    expect(rejectedPreExisting.status).toBe("INSUFFICIENT_EVIDENCE");
+
+    // Newly created ATA (createIdempotent AND preBalances === 0 -> postBalances > 0) passes
+    const withFreshCreate = makeNoPreTx(true, false);
     const accepted = verifySolanaPayment({
       expectation: {
         network: "devnet",
@@ -1040,8 +1070,8 @@ describe("Hardened Solana Payment Verification & Adversarial Security Suite", ()
         expectedBaseUnits: 65_000_000n,
         reference,
       },
-      tx: withCreate.tx,
-      rawInstructionAccounts: withCreate.rawAccounts,
+      tx: withFreshCreate.tx,
+      rawInstructionAccounts: withFreshCreate.rawAccounts,
       confirmationStatus: "confirmed",
     });
     expect(accepted.verified).toBe(true);
