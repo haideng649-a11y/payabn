@@ -99,14 +99,15 @@ async function inspectSingleSignature(
   signature: string,
   expectation: PaymentVerificationExpectation
 ): Promise<PaymentVerificationReport> {
-  const rpcCommitment = expectation.requiredCommitment ?? "confirmed";
+  // Always fetch tx data at 'confirmed' so Mainnet transactions that are confirmed-but-not-yet-finalized
+  // are accurately classified as NOT_FINALIZED instead of falsely returning UNPAID.
   const [parsedTx, rawTx, statuses] = await Promise.all([
     conn.getParsedTransaction(signature, {
-      commitment: rpcCommitment,
+      commitment: "confirmed",
       maxSupportedTransactionVersion: 0,
     }),
     conn.getTransaction(signature, {
-      commitment: rpcCommitment,
+      commitment: "confirmed",
       maxSupportedTransactionVersion: 0,
     }),
     conn.getSignatureStatuses([signature], {

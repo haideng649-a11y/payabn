@@ -19,28 +19,40 @@ export function resetRateLimitStore(): void {
 }
 
 /**
- * Extracts client IP preferring platform-injected headers that clients cannot trivially spoof
- * on Vercel / Cloudflare (`x-vercel-forwarded-for`, `cf-connecting-ip`, `x-real-ip`),
- * falling back to the rightmost proxy-appended entry of `x-forwarded-for`.
+ * Extracts client IP gated strictly by deployment-platform trust flags so self-hosted
+ * instances cannot be bypassed by spoofed `cf-connecting-ip` / `x-real-ip` / `x-forwarded-for` headers:
+ * - On Vercel (`VERCEL=1`): trusts platform-injected `x-vercel-forwarded-for` (rightmost entry).
+ * - Behind Cloudflare (`TRUST_CF_HEADERS=1`): trusts `cf-connecting-ip`.
+ * - Behind a trusted reverse proxy (`TRUST_PROXY_HEADERS=1`): trusts `x-real-ip` or rightmost `x-forwarded-for`.
+ * - Otherwise (unconfigured self-host): groups under a single shared bucket (`untrusted-proxy-client`)
+ *   so rotating spoofed headers never creates fresh rate-limit buckets.
  */
 export function extractClientIp(req: NextRequest): string {
-  const vercelFwd = req.headers.get("x-vercel-forwarded-for")?.trim();
-  if (vercelFwd) {
-    const parts = vercelFwd.split(",").map((s) => s.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1]!;
+  if (process.env.VERCEL === "1") {
+    const vercelFwd = req.headers.get("x-vercel-forwarded-for")?.trim();
+    if (vercelFwd) {
+      const parts = vercelFwd.split(",").map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1]!;
+    }
   }
-  const cfIp = req.headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) return cfIp;
 
-  const realIp = req.headers.get("x-real-ip")?.trim();
-  if (realIp) return realIp;
-
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const parts = forwarded.split(",").map((s) => s.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1]!;
+  if (process.env.TRUST_CF_HEADERS === "1") {
+    const cfIp = req.headers.get("cf-connecting-ip")?.trim();
+    if (cfIp) return cfIp;
   }
-  return "unknown-client";
+
+  if (process.env.TRUST_PROXY_HEADERS === "1") {
+    const realIp = req.headers.get("x-real-ip")?.trim();
+    if (realIp) return realIp;
+
+    const forwarded = req.headers.get("x-forwarded-for");
+    if (forwarded) {
+      const parts = forwarded.split(",").map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1]!;
+    }
+  }
+
+  return "untrusted-proxy-client";
 }
 
 export class PayloadTooLargeError extends Error {
@@ -52,7 +64,8 @@ export class PayloadTooLargeError extends Error {
 
 /**
  * Streams request body chunks and aborts immediately once `maxBytes` is exceeded,
- * preventing oversized payloads from being fully buffered into server memory.
+ * preventing oversized payloads from being fully buffered into application memory.
+ * Never falls back to unbounded `req.text()`.
  */
 export async function readBodyWithByteLimit(
   req: NextRequest,
@@ -67,11 +80,7 @@ export async function readBodyWithByteLimit(
   }
 
   if (!req.body) {
-    const fallbackText = await req.text();
-    if (Buffer.byteLength(fallbackText, "utf8") > maxBytes) {
-      throw new PayloadTooLargeError(maxBytes);
-    }
-    return fallbackText;
+    return "";
   }
 
   const reader = req.body.getReader();
@@ -105,7 +114,7 @@ export async function readBodyWithByteLimit(
 
 /**
  * Best-effort per-instance in-memory sliding-window rate limiter.
- * Note: In multi-instance serverless environments (e.g. Vercel), limits apply per warm instance rather than globally.
+ * In multi-instance serverless environments (e.g. Vercel), limits apply per warm instance rather than globally.
  */
 export function checkRateLimit(
   scope: string,

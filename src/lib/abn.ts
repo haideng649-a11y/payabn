@@ -244,7 +244,34 @@ export async function lookupAbnWithFallback(
       };
     }
 
+    const MAX_ABR_RESPONSE_BYTES = 65_536;
+    const declaredAbrLen = response.headers?.get?.("content-length");
+    if (
+      declaredAbrLen &&
+      Number.isFinite(Number(declaredAbrLen)) &&
+      Number(declaredAbrLen) > MAX_ABR_RESPONSE_BYTES
+    ) {
+      return {
+        validChecksum: true,
+        abn: localCheck.normalized,
+        formattedAbn: localCheck.formatted,
+        source: "LOCAL_MOD89_FALLBACK",
+        message:
+          "Format Check Only (Mod-89) — ABR live response exceeded size ceiling; Active/GST status not verified.",
+      };
+    }
+
     const bodyText = await response.text();
+    if (Buffer.byteLength(bodyText, "utf8") > MAX_ABR_RESPONSE_BYTES) {
+      return {
+        validChecksum: true,
+        abn: localCheck.normalized,
+        formattedAbn: localCheck.formatted,
+        source: "LOCAL_MOD89_FALLBACK",
+        message:
+          "Format Check Only (Mod-89) — ABR live response exceeded size ceiling; Active/GST status not verified.",
+      };
+    }
     const parsed = parseAbrJsonpResponse(bodyText);
 
     if (parsed.Message && parsed.Message.trim().length > 0 && !parsed.Abn) {
@@ -253,7 +280,8 @@ export async function lookupAbnWithFallback(
         abn: localCheck.normalized,
         formattedAbn: localCheck.formatted,
         source: "LOCAL_MOD89_FALLBACK",
-        message: `Format Check Only (Mod-89) — ABR notice: ${parsed.Message.trim()}.`,
+        message:
+          "Format Check Only (Mod-89) — ABR live registry returned an error/notice for this query; Active/GST status not verified.",
       };
     }
 
@@ -273,11 +301,15 @@ export async function lookupAbnWithFallback(
       typeof parsed.AbnStatus === "string" && parsed.AbnStatus.trim().length > 0
         ? parsed.AbnStatus.trim()
         : "Unknown";
+    const isActiveAbn = abnStatus.toLowerCase() === "active";
 
     const gstDate =
       typeof parsed.Gst === "string" && parsed.Gst.trim().length > 0
         ? parsed.Gst.trim()
         : null;
+
+    // Only treat GST as active when ABN itself is Active
+    const effectiveGstRegistered = isActiveAbn && Boolean(gstDate);
 
     return {
       validChecksum: true,
@@ -290,13 +322,15 @@ export async function lookupAbnWithFallback(
           ? parsed.EntityName.trim()
           : undefined,
       abnStatus,
-      gstRegistered: Boolean(gstDate),
-      gstEffectiveFrom: gstDate,
+      gstRegistered: effectiveGstRegistered,
+      gstEffectiveFrom: effectiveGstRegistered ? gstDate : null,
       state: parsed.AddressState || undefined,
       postcode: parsed.AddressPostcode || undefined,
-      message: gstDate
-        ? `Live ABR record: ${parsed.EntityName ?? localCheck.formatted} (Status: ${abnStatus}, GST registered from ${gstDate}).`
-        : `Live ABR record: ${parsed.EntityName ?? localCheck.formatted} (Status: ${abnStatus}, NOT registered for GST).`,
+      message: !isActiveAbn
+        ? `Live ABR record: ${parsed.EntityName ?? localCheck.formatted} (Status: ${abnStatus} — NOT Active; do not rely on as active ABN/GST registration).`
+        : gstDate
+          ? `Live ABR record: ${parsed.EntityName ?? localCheck.formatted} (Status: ${abnStatus}, GST registered from ${gstDate}).`
+          : `Live ABR record: ${parsed.EntityName ?? localCheck.formatted} (Status: ${abnStatus}, NOT registered for GST).`,
     };
   } catch {
     return {

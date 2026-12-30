@@ -17,14 +17,21 @@ describe("POST /api/verify-tx Hardened Route Validation & Error Redaction (P0-05
   const validRecipient = Keypair.generate().publicKey.toBase58();
   const validReference = Keypair.generate().publicKey.toBase58();
   const originalEnv = process.env.SOLANA_DEVNET_RPC;
+  const originalTrustProxy = process.env.TRUST_PROXY_HEADERS;
 
   beforeEach(() => {
     resetRateLimitStore();
+    delete process.env.TRUST_PROXY_HEADERS;
   });
 
   afterEach(() => {
     resetRateLimitStore();
     process.env.SOLANA_DEVNET_RPC = originalEnv;
+    if (originalTrustProxy === undefined) {
+      delete process.env.TRUST_PROXY_HEADERS;
+    } else {
+      process.env.TRUST_PROXY_HEADERS = originalTrustProxy;
+    }
     vi.restoreAllMocks();
   });
 
@@ -178,6 +185,7 @@ describe("POST /api/verify-tx Hardened Route Validation & Error Redaction (P0-05
     expect(tooBigRes.status).toBe(413);
 
     resetRateLimitStore();
+    process.env.TRUST_PROXY_HEADERS = "1";
     // 30 requests within window pass rate limiter (return 400 on invalid JSON), 31st returns 429 with Retry-After
     for (let i = 0; i < 30; i++) {
       const r = await POST(

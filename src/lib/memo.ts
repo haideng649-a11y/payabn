@@ -211,7 +211,8 @@ export interface InvoiceSnapshotFingerprintInput {
 export function computeInvoiceFingerprint(
   input: InvoiceSnapshotFingerprintInput
 ): string {
-  const raw = [
+  // JSON array encoding eliminates delimiter-shift collisions when free-text fields contain '|'
+  const canonical = JSON.stringify([
     input.network,
     input.invoiceNo.trim(),
     input.recipient.trim(),
@@ -229,6 +230,6 @@ export function computeInvoiceFingerprint(
     (input.description ?? "").trim(),
     (input.audToTokenRate ?? "").trim(),
     (input.issuedDateIso ?? "").trim(),
-  ].join("|");
-  return sha256Hex(raw);
+  ]);
+  return sha256Hex(canonical);
 }

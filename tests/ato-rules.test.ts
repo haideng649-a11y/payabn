@@ -237,4 +237,36 @@ describe("GST-Aware Invoice Checklist Rules & Exact Cent Arithmetic", () => {
       15 * 60 * 1000
     );
   });
+
+  it("blocks missing invoice identity fields and rates overflowing Solana u64 base units", () => {
+    const emptyIdentity = evaluateAtoInvoice({
+      invoiceNo: "   ",
+      supplierName: "",
+      supplierAbn: "59 116 151 136",
+      gstRegistered: true,
+      description: "",
+      totalAudCents: 11000,
+      network: "devnet",
+      tokenSymbol: "SOL",
+      nowMs: fixedNow,
+    });
+    expect(emptyIdentity.canIssue).toBe(false);
+    expect(emptyIdentity.blockerCodes).toContain("MISSING_INVOICE_IDENTITY");
+
+    const hugeRate = evaluateAtoInvoice({
+      invoiceNo: "INV-HUGE",
+      supplierName: "Sydney Studio",
+      supplierAbn: "59 116 151 136",
+      gstRegistered: true,
+      description: "Overflow test",
+      totalAudCents: 100_000_000_000, // A$1B
+      network: "devnet",
+      tokenSymbol: "SOL", // 9 decimals
+      audToTokenRate: "999999999999",
+      nowMs: fixedNow,
+    });
+    expect(hugeRate.canIssue).toBe(false);
+    expect(hugeRate.blockerCodes).toContain("EXCEEDS_U64_LIMIT");
+    expect(hugeRate.expectedBaseUnits).toBe(0n);
+  });
 });

@@ -31,11 +31,13 @@ export type AtoWarningCode =
 
 export type AtoBlockerCode =
   | "INVALID_AMOUNT"
+  | "MISSING_INVOICE_IDENTITY"
   | "INVALID_SUPPLIER_ABN"
   | "SUPPLIER_ABN_REQUIRED_FOR_TAX_INVOICE"
   | "INVALID_BUYER_ABN"
   | "BUYER_IDENTITY_REQUIRED_OVER_1000"
-  | "INVALID_RATE";
+  | "INVALID_RATE"
+  | "EXCEEDS_U64_LIMIT";
 
 export interface AtoRuleMessage<TCode extends string> {
   code: TCode;
@@ -172,6 +174,24 @@ export function evaluateAtoInvoice(
     });
   }
 
+  const trimmedInvoiceNo = (input.invoiceNo ?? "").trim();
+  const trimmedSupplierName = (input.supplierName ?? "").trim();
+  const trimmedDescription = (input.description ?? "").trim();
+  if (
+    trimmedInvoiceNo.length === 0 ||
+    trimmedInvoiceNo.length > 64 ||
+    trimmedSupplierName.length === 0 ||
+    trimmedSupplierName.length > 160 ||
+    trimmedDescription.length === 0 ||
+    trimmedDescription.length > 240
+  ) {
+    blockers.push({
+      code: "MISSING_INVOICE_IDENTITY",
+      message:
+        "Invoice number (1-64 chars), supplier name (1-160 chars), and supply description (1-240 chars) are required.",
+    });
+  }
+
   const safeTotalCents = amountIsValid ? input.totalAudCents : 0;
 
   // Supplier ABN format check
@@ -275,7 +295,11 @@ export function evaluateAtoInvoice(
   let normalizedRate = tokenConfig.defaultAudToTokenRate;
   let expectedBaseUnits = 0n;
 
+  const U64_MAX = 18_446_744_073_709_551_615n;
   try {
+    if (rawRate.trim().length > 24) {
+      throw new Error("Exchange rate string exceeds 24 characters.");
+    }
     normalizedRate = parseDecimalRate(rawRate).normalized;
     if (safeTotalCents > 0) {
       expectedBaseUnits = computeExpectedBaseUnits(
@@ -283,6 +307,14 @@ export function evaluateAtoInvoice(
         normalizedRate,
         tokenConfig.decimals
       );
+      if (expectedBaseUnits > U64_MAX) {
+        expectedBaseUnits = 0n;
+        blockers.push({
+          code: "EXCEEDS_U64_LIMIT",
+          message:
+            "Quoted token amount exceeds Solana u64 maximum (18446744073709551615 base units).",
+        });
+      }
     }
   } catch (err) {
     blockers.push({

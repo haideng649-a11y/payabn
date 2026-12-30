@@ -333,6 +333,26 @@ export default function PayAbnWorkbenchPage() {
     }
   }, []);
 
+  const abrReqIdRef = useRef<number>(0);
+  const abrAbortRef = useRef<AbortController | null>(null);
+
+  const cancelPendingAbrLookup = useCallback(() => {
+    abrReqIdRef.current += 1;
+    abrAbortRef.current?.abort();
+    abrAbortRef.current = null;
+    setAbrLoading(false);
+  }, []);
+
+  // Clear stale live ABR state and abort any in-flight lookup whenever supplierAbn changes (including presets)
+  const prevSupplierAbnRef = useRef<string>(supplierAbn);
+  useEffect(() => {
+    if (prevSupplierAbnRef.current !== supplierAbn) {
+      prevSupplierAbnRef.current = supplierAbn;
+      cancelPendingAbrLookup();
+      setAbrResult(null);
+    }
+  }, [supplierAbn, cancelPendingAbrLookup]);
+
   const cancelPendingVerification = useCallback(() => {
     verifyReqIdRef.current += 1;
     verifyAbortRef.current?.abort();
@@ -685,31 +705,54 @@ export default function PayAbnWorkbenchPage() {
     }
   };
 
-  // Live ABR Lookup Handler
+  // Live ABR Lookup Handler (uses POST to keep ABN out of URL logs; guards against race conditions & cancelled ABNs)
   const handleAbrLookup = async () => {
+    cancelPendingAbrLookup();
+    const reqId = ++abrReqIdRef.current;
+    const controller = new AbortController();
+    abrAbortRef.current = controller;
     setAbrLoading(true);
     setAbrResult(null);
+
+    const queriedAbn = supplierAbn;
     try {
-      const res = await fetch(
-        `/api/abn-lookup?abn=${encodeURIComponent(supplierAbn)}`
-      );
+      const res = await fetch("/api/abn-lookup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ abn: queriedAbn }),
+        signal: controller.signal,
+      });
       const data = (await res.json()) as {
         ok: boolean;
         result?: AbrLookupResult;
       };
+      if (reqId !== abrReqIdRef.current) {
+        return;
+      }
       if (data.ok && data.result) {
         setAbrResult(data.result);
-        if (data.result.source === "ABR_LIVE_API" && data.result.entityName) {
+        const isActive =
+          data.result.abnStatus?.toLowerCase() === "active";
+        if (
+          data.result.source === "ABR_LIVE_API" &&
+          isActive &&
+          data.result.entityName
+        ) {
           setSupplierName(data.result.entityName);
           if (typeof data.result.gstRegistered === "boolean") {
             setGstRegistered(data.result.gstRegistered);
           }
         }
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
       // Fallback badge remains visible
     } finally {
-      setAbrLoading(false);
+      if (reqId === abrReqIdRef.current) {
+        setAbrLoading(false);
+      }
     }
   };
 
@@ -1015,10 +1058,49 @@ export default function PayAbnWorkbenchPage() {
       try {
         const raw = JSON.parse(String(reader.result));
         const validated = validateLedgerImportSchema(raw);
-        persistLedger(validated);
-        setLedgerAlert(
-          `Imported ${validated.length} validated invoice snapshot(s).`
-        );
+        // Never trust imported VERIFIED_PAID claims without live on-chain re-verification,
+        // and merge with existing ledger while blocking duplicate (network, txSignature) across different invoices.
+        const existingSigMap = new Map<string, string>();
+        for (const item of ledger) {
+          if (item.txSignature) {
+            existingSigMap.set(`${item.network}:${item.txSignature}`, item.invoiceNo);
+          }
+        }
+        const sanitizedImported: StoredLedgerItem[] = [];
+        let skippedConflicts = 0;
+        let downgradedVerified = 0;
+
+        for (const entry of validated) {
+          if (entry.txSignature) {
+            const sigKey = `${entry.network}:${entry.txSignature}`;
+            const conflictInv = existingSigMap.get(sigKey);
+            if (conflictInv && conflictInv !== entry.invoiceNo) {
+              skippedConflicts += 1;
+              continue;
+            }
+            existingSigMap.set(sigKey, entry.invoiceNo);
+          }
+          if (entry.status === "VERIFIED_PAID") {
+            downgradedVerified += 1;
+          }
+          sanitizedImported.push({
+            ...entry,
+            status: entry.status === "VERIFIED_PAID" ? "UNPAID" : entry.status,
+          });
+        }
+
+        const merged = [...sanitizedImported, ...ledger].slice(0, 100);
+        persistLedger(merged);
+        const notes = [`Merged ${sanitizedImported.length} snapshot(s) into local ledger.`];
+        if (downgradedVerified > 0) {
+          notes.push(
+            `${downgradedVerified} imported VERIFIED_PAID entry/entries downgraded to UNPAID pending live on-chain re-verification.`
+          );
+        }
+        if (skippedConflicts > 0) {
+          notes.push(`Skipped ${skippedConflicts} duplicate txSignature conflict(s).`);
+        }
+        setLedgerAlert(notes.join(" "));
       } catch (err) {
         setLedgerAlert(
           err instanceof Error
@@ -2244,7 +2326,7 @@ export default function PayAbnWorkbenchPage() {
               Financial Services Licence (AFSL).
             </div>
             <div className="shrink-0 font-mono text-slate-400">
-              PayABN v0.5.1 · MIT License
+              PayABN v0.5.2 · MIT License
             </div>
           </div>
         </footer>

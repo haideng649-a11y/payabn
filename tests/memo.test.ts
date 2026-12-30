@@ -121,5 +121,18 @@ describe("SHA-256 On-Chain Integrity Memo & Invoice Snapshot Fingerprint", () =>
     for (const [, patch] of mutations) {
       expect(computeInvoiceFingerprint({ ...baseSnap, ...patch })).not.toBe(fp1);
     }
+
+    // Delimiter-shift collision defense: pipes inside free-text fields must NOT collide across boundaries
+    const pipeA = computeInvoiceFingerprint({
+      ...baseSnap,
+      supplierName: "Acme|Pty",
+      description: "Services",
+    });
+    const pipeB = computeInvoiceFingerprint({
+      ...baseSnap,
+      supplierName: "Acme",
+      description: "Pty|Services",
+    });
+    expect(pipeA).not.toBe(pipeB);
   });
 });
