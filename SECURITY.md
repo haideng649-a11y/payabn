@@ -10,14 +10,14 @@ PayABN is an **MIT-licensed, 100% non-custodial** invoicing draft and Solana pay
 | Data Category | Storage / Processing Location | Server Persistence | Notes |
 | :--- | :--- | :---: | :--- |
 | Invoice drafts & saved ledger history | User's browser `localStorage` only | **None** | Cleared if browser cache is wiped; avoid shared/public PCs; export JSON/CSV backups regularly (Australian business records generally require 5-year retention). |
-| ABN lookup query (`/api/abn-lookup`) | Proxied server-side to `abr.business.gov.au` only when `ABR_GUID` is configured; otherwise local Mod-89 format check | **None** | No ABN query logs or customer records are persisted server-side. |
-| Payment verification (`/api/verify-tx`) | Proxied server-side to configured Solana RPC (`SOLANA_MAINNET_RPC` / `SOLANA_DEVNET_RPC` or public Solana RPC) | **None** | Redacts RPC URLs and API keys from HTTP 502 error responses. |
+| ABN lookup query (`/api/abn-lookup`) | Proxied server-side to `abr.business.gov.au` only when `ABR_GUID` is configured; otherwise local Mod-89 format check | **None** | Protected by 30 req/min/IP rate limiter & 4 KB body cap; no ABN query logs persisted. |
+| Payment verification (`/api/verify-tx`) | Proxied server-side to configured Solana RPC (`SOLANA_MAINNET_RPC` / `SOLANA_DEVNET_RPC` or public Solana RPC) | **None** | Protected by 30 req/min/IP rate limiter & 8 KB body cap; redacts RPC URLs and API keys from HTTP 502 responses. |
 | On-chain SPL Memo (`PAYABN:v1:<invoiceNo>:<sha256_16>`) | Public Solana blockchain (permanent) | **Immutable on-chain** | `<invoiceNo>` is public plaintext; use opaque IDs (never customer names or emails). |
 
 ## 3. Repository Hygiene & Runtime Node Pinning
 - `.npmrc` contains only non-secret install preferences (`legacy-peer-deps=true`, `fund=false`, `audit=false`) and **zero** registry authentication tokens.
 - `.env.example` contains empty placeholders only; `.env*`, `*.key`, `*.pem`, and `*-keypair.json` are git-ignored.
-- `package.json` pins `"engines": { "node": ">=22.0.0" }`. Production Vercel deployments must pin Node.js `22.x` or newer (matching local verification on Node.js `v26.13.1`); native C++ addon exposure for `bigint-buffer` must be verified directly in the deployed Vercel runtime logs during Tranche 1 CI hardening rather than assumed from local macOS runs.
+- `package.json` pins `"engines": { "node": "22.x" }` and `.nvmrc` pins `22`. Production Vercel deployments lock to Node.js `22.x`; native C++ addon exposure for `bigint-buffer` is verified directly in the deployed Vercel runtime logs during Tranche 1 CI hardening rather than assumed from local macOS runs.
 
 ## 4. Complete Transitive Runtime Dependency Audit (`npm audit --omit=dev`, Checked 2026-12-29)
 Running `npm audit --omit=dev` against `package-lock.json` reports **0 critical**, **5 high**, and **5 moderate** (total **10** entries across 4 root advisories and their 6 parent dependency wrappers):

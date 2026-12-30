@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { lookupAbnWithFallback } from "@/lib/abn";
+import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
+const MAX_BODY_BYTES = 4096;
 
 function validateRawAbnParam(raw: unknown): string | null {
   if (typeof raw !== "string") {
@@ -18,6 +20,14 @@ function validateRawAbnParam(raw: unknown): string | null {
 }
 
 export async function GET(req: NextRequest) {
+  const rl = checkRateLimit("abn-lookup", extractClientIp(req), 30, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { ok: false, error: "Too many ABN lookup requests. Please retry shortly." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
+
   const rawAbn = req.nextUrl.searchParams.get("abn");
   const safeAbn = validateRawAbnParam(rawAbn);
   if (!safeAbn) {
@@ -35,9 +45,34 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const rl = checkRateLimit("abn-lookup", extractClientIp(req), 30, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { ok: false, error: "Too many ABN lookup requests. Please retry shortly." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
+
+  let rawText: string;
+  try {
+    rawText = await req.text();
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: "Unable to read request body." },
+      { status: 400 }
+    );
+  }
+
+  if (Buffer.byteLength(rawText, "utf8") > MAX_BODY_BYTES) {
+    return NextResponse.json(
+      { ok: false, error: "Request payload exceeds 4 KB limit." },
+      { status: 413 }
+    );
+  }
+
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse(rawText);
   } catch {
     return NextResponse.json(
       { ok: false, error: "Invalid JSON request body." },

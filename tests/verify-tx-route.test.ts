@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { Keypair } from "@solana/web3.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "../src/app/api/verify-tx/route";
 import { DEMO_ONLY_DEVNET_RECIPIENTS } from "../src/lib/demo-fixtures";
+import { resetRateLimitStore } from "../src/lib/rate-limit";
 
 function buildJsonRequest(rawBody: string): NextRequest {
   return new NextRequest("https://payabn.example/api/verify-tx", {
@@ -17,7 +18,12 @@ describe("POST /api/verify-tx Hardened Route Validation & Error Redaction (P0-05
   const validReference = Keypair.generate().publicKey.toBase58();
   const originalEnv = process.env.SOLANA_DEVNET_RPC;
 
+  beforeEach(() => {
+    resetRateLimitStore();
+  });
+
   afterEach(() => {
+    resetRateLimitStore();
     process.env.SOLANA_DEVNET_RPC = originalEnv;
     vi.restoreAllMocks();
   });
@@ -164,5 +170,40 @@ describe("POST /api/verify-tx Hardened Route Validation & Error Redaction (P0-05
     expect(sanitized).not.toContain("STANDALONE_KEY_999");
     expect(sanitized).toContain("Bearer [REDACTED]");
     expect(sanitized).toContain("?key=[REDACTED]");
+  });
+
+  it("enforces 8 KB request body cap (HTTP 413) and sliding-window rate limit (HTTP 429)", async () => {
+    const oversized = JSON.stringify({ pad: "x".repeat(9000) });
+    const tooBigRes = await POST(buildJsonRequest(oversized));
+    expect(tooBigRes.status).toBe(413);
+
+    resetRateLimitStore();
+    // 30 requests within window pass rate limiter (return 400 on invalid JSON), 31st returns 429 with Retry-After
+    for (let i = 0; i < 30; i++) {
+      const r = await POST(
+        new NextRequest("https://payabn.example/api/verify-tx", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": "203.0.113.42",
+          },
+          body: "null",
+        })
+      );
+      expect(r.status).toBe(400);
+    }
+
+    const limitedRes = await POST(
+      new NextRequest("https://payabn.example/api/verify-tx", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-forwarded-for": "203.0.113.42",
+        },
+        body: "null",
+      })
+    );
+    expect(limitedRes.status).toBe(429);
+    expect(Number(limitedRes.headers.get("Retry-After"))).toBeGreaterThan(0);
   });
 });

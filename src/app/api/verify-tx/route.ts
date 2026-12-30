@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
+import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 import {
   isValidSolanaAddress,
   validateRecipientForNetwork,
@@ -129,10 +130,37 @@ async function inspectSingleSignature(
   });
 }
 
+const MAX_BODY_BYTES = 8192;
+
 export async function POST(req: NextRequest) {
+  const rl = checkRateLimit("verify-tx", extractClientIp(req), 30, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { ok: false, error: "Too many verification requests. Please retry shortly." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
+
+  let rawText: string;
+  try {
+    rawText = await req.text();
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: "Unable to read request body." },
+      { status: 400 }
+    );
+  }
+
+  if (Buffer.byteLength(rawText, "utf8") > MAX_BODY_BYTES) {
+    return NextResponse.json(
+      { ok: false, error: "Request payload exceeds 8 KB limit." },
+      { status: 413 }
+    );
+  }
+
   let parsedBody: unknown;
   try {
-    parsedBody = await req.json();
+    parsedBody = JSON.parse(rawText);
   } catch {
     return NextResponse.json(
       { ok: false, error: "Invalid JSON payload." },

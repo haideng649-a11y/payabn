@@ -6,7 +6,7 @@ PayABN is an **MIT-licensed, 100% non-custodial** open-source toolkit designed t
 
 > **Current Verification Scope (Honest MVP v0.5.2 Boundary)**:
 > - **Live On-Chain Proof**: 3 real transactions verified end-to-end on **Solana Devnet (Native SOL)** via `scripts/devnet_e2e_proof.mjs`.
-> - **SPL (`AUDD` / `USDC`) & Token-2022 (`USDG`) Verification**: Covered by deterministic unit and adversarial test suites (7 test files, **54/54 passing tests** including `transferCheckedWithFee`, ATA owner hijack, pre-existing ATA `createIdempotent` rejection, and fee-shortfall detection). Live **Mainnet** micro-settlement verification across `AUDD`, `USDG (Token-2022)`, and `USDC` is scheduled for **Grant Tranche 1**.
+> - **SPL (`AUDD` / `USDC`) & Token-2022 (`USDG`) Verification**: Covered by deterministic unit and adversarial test suites (7 test files, **55/55 passing tests** including `transferCheckedWithFee`, ATA owner hijack, pre-existing ATA `createIdempotent` rejection, API rate-limiting & payload caps, and fee-shortfall detection). Live **Mainnet** micro-settlement verification across `AUDD`, `USDG (Token-2022)`, and `USDC` is scheduled for **Grant Tranche 1**.
 > - **Xero CSV Export**: Formatted to Xero AU invoice CSV column conventions (`Tax Inclusive` AUD `UnitAmount`); live sandbox import testing into a real Xero AU organisation is scheduled for **Grant Tranche 2**.
 
 ## Architecture Overview
