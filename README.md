@@ -42,7 +42,7 @@ PayABN provides **built-in draft checklist rules based on cited ATO guidance** (
 Because PayABN runs with **no centralized backend database**:
 - `/api/verify-tx` proves that a specific on-chain Solana transaction satisfies the caller-supplied invoice expectation (`network`, `recipient`, `tokenSymbol`, `expectedBaseUnits`, `reference`, `expectedMemo`, `issuedAt`, `expiresAt`, `requiredCommitment`).
 - **Merchant Integrity Controls**: Merchants must treat the original invoice draft (unique ephemeral `reference` + deterministic `expectedMemo` + locked quote) as their source of truth. In the workbench UI:
-  1. `computeInvoiceFingerprint` hashes all 17 payment and export-visible draft fields (`network`, `invoiceNo`, `recipient`, `tokenSymbol`, `expectedBaseUnits`, `reference`, `expectedMemo`, `totalAudCents`, `gstCents`, `supplierName`, `supplierAbn`, `gstRegistered`, `buyerName`, `buyerAbn`, `description`, `audToTokenRate`, `issuedDateIso`). Editing any field unconditionally aborts in-flight RPC requests and clears prior verification state.
+  1. `computeInvoiceFingerprint` hashes all 17 editable payment and export-visible draft fields (`network`, `invoiceNo`, `recipient`, `tokenSymbol`, `expectedBaseUnits`, `reference`, `expectedMemo`, `totalAudCents`, `gstCents`, `supplierName`, `supplierAbn`, `gstRegistered`, `buyerName`, `buyerAbn`, `description`, `audToTokenRate`, `issuedDateIso`). Derived fields (`mint` from `network + tokenSymbol`, `expiresAt` from `issuedDateIso + 15m`, `requiredCommitment` from `network`) are deterministically fixed by those 17 inputs and cannot be edited independently in the UI. Editing any field unconditionally aborts in-flight RPC requests and clears prior verification state (verified across all 17 field mutations in `tests/memo.test.ts`).
   2. **Hard Duplicate-Settlement Block**: Recording the same `(network, txSignature)` against a second distinct `invoiceNo` in the local ledger is explicitly blocked (`handleSaveToLedger`).
   3. **FX Valuation Reference**: In v0.5.2, `audToTokenRate` is a user-editable reference snapshot locked for 15 minutes (`REFERENCE_SNAPSHOT` / `MANUAL_OVERRIDE`); automated read-only market FX feed integration is scheduled for Grant Tranche 1.
 
@@ -53,6 +53,7 @@ Because PayABN runs with **no centralized backend database**:
 - Clicking any scenario in the top **Read-Only Devnet Proof Sandbox** opens an isolated drawer without touching the merchant invoice form.
 
 ### 3. Fail-Closed 12-State Payment Verification Engine (`src/lib/solana-verifier.ts`)
+Enumerated states (12 total): `VERIFIED_PAID`, `FAILED_TX`, `NOT_FINALIZED`, `INSUFFICIENT_EVIDENCE`, `REFERENCE_UNBOUND`, `WRONG_RECIPIENT`, `WRONG_MINT`, `UNDERPAID`, `OVERPAID`, `MEMO_MISMATCH`, `EXPIRED`, `UNPAID`.
 - **Top-Level Transfer Binding Only**: Rejects CPI inner transfers (`meta.innerInstructions`) from inheriting parent wrapper references (`REFERENCE_UNBOUND`).
 - **Default Strict Raw Instruction Accounts**: `requireRawInstructionAccounts` defaults to `true`. Missing raw compiled instruction accounts or unresolved v0 Address Lookup Tables fail closed (`REFERENCE_UNBOUND`). `reference` must be a trailing extra account distinct from `source`, `destination`, `mint`, and `authority`.
 - **Account-Level Unique Net Balance Aggregation**: Net increase (`post - pre`) is credited at most once per unique `(programId, mint, destinationAccount)`. Self-transfers (`source === destination`), negative/zero net balance deltas, missing `pre/post` balance metadata, or missing `preTokenBalances` without **both** a top-level ATA/account creation instruction **and** physical zero-lamport prior state (`preBalances[destIdx] === 0 && postBalances[destIdx] > 0`) all fail closed as `INSUFFICIENT_EVIDENCE`.
@@ -95,7 +96,7 @@ Broadcast and confirmed on **Solana Devnet** by `scripts/devnet_e2e_proof.mjs` (
 
 ```bash
 cp .env.example .env.local   # Optional: configure ABR_GUID / server-side RPC endpoints
-npm install
+npm ci                       # Reproducible install from package-lock.json (.npmrc sets legacy-peer-deps=true for @solana/pay peer compatibility with Next 15/React 19)
 npx tsc --noEmit --incremental false
 npm test
 npm run build

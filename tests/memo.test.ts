@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  InvoiceSnapshotFingerprintInput,
   buildCanonicalMemoPayload,
   buildInvoiceMemo,
   computeInvoiceFingerprint,
@@ -74,12 +75,12 @@ describe("SHA-256 On-Chain Integrity Memo & Invoice Snapshot Fingerprint", () =>
     expect(memo).not.toContain("59116151136");
   });
 
-  it("P0-06: invalidates invoice snapshot fingerprint whenever any critical or export-visible identity field changes", () => {
-    const baseSnap = {
-      network: "devnet" as const,
+  it("P0-06: invalidates invoice snapshot fingerprint across ALL 17 payment and export-visible fields", () => {
+    const baseSnap: InvoiceSnapshotFingerprintInput = {
+      network: "devnet",
       invoiceNo: "INV-001",
       recipient: "G4u5Wz3LZANJaA3WcaWYTDTQAJbNf6FfHNLhkPxxQLpo",
-      tokenSymbol: "SOL" as const,
+      tokenSymbol: "SOL",
       expectedBaseUnits: "11000000",
       reference: "GdEi5q8NxjVubqDF4e6tBXQ2DLGYmVAiEaeX9wA7cdmY",
       expectedMemo: "PAYABN:v1:INV-001:a04ad0b2585f74a6",
@@ -96,38 +97,29 @@ describe("SHA-256 On-Chain Integrity Memo & Invoice Snapshot Fingerprint", () =>
     };
     const fp1 = computeInvoiceFingerprint(baseSnap);
     expect(computeInvoiceFingerprint({ ...baseSnap })).toBe(fp1);
-    expect(
-      computeInvoiceFingerprint({ ...baseSnap, totalAudCents: 11001 })
-    ).not.toBe(fp1);
-    expect(
-      computeInvoiceFingerprint({ ...baseSnap, network: "mainnet" })
-    ).not.toBe(fp1);
-    expect(
-      computeInvoiceFingerprint({ ...baseSnap, invoiceNo: "INV-002" })
-    ).not.toBe(fp1);
-    expect(
-      computeInvoiceFingerprint({ ...baseSnap, supplierName: "Other Studio Pty Ltd" })
-    ).not.toBe(fp1);
-    expect(
-      computeInvoiceFingerprint({ ...baseSnap, supplierAbn: "48 123 123 124" })
-    ).not.toBe(fp1);
-    expect(
-      computeInvoiceFingerprint({ ...baseSnap, gstRegistered: false })
-    ).not.toBe(fp1);
-    expect(
-      computeInvoiceFingerprint({ ...baseSnap, buyerName: "Different Buyer Pty Ltd" })
-    ).not.toBe(fp1);
-    expect(
-      computeInvoiceFingerprint({ ...baseSnap, buyerAbn: "59 116 151 136" })
-    ).not.toBe(fp1);
-    expect(
-      computeInvoiceFingerprint({ ...baseSnap, description: "Modified Service Scope" })
-    ).not.toBe(fp1);
-    expect(
-      computeInvoiceFingerprint({ ...baseSnap, audToTokenRate: "0.0002" })
-    ).not.toBe(fp1);
-    expect(
-      computeInvoiceFingerprint({ ...baseSnap, issuedDateIso: "2026-12-30T09:00:00.000Z" })
-    ).not.toBe(fp1);
+
+    const mutations: Array<[string, Partial<typeof baseSnap>]> = [
+      ["network", { network: "mainnet" }],
+      ["invoiceNo", { invoiceNo: "INV-002" }],
+      ["recipient", { recipient: "252qqoWdJk6uBQJaaV19eajvw12U9FbN96LvbVWbBB3L" }],
+      ["tokenSymbol", { tokenSymbol: "USDC" }],
+      ["expectedBaseUnits", { expectedBaseUnits: "11000001" }],
+      ["reference", { reference: "AnjwmN2qFZwgWsY7q4SMKfpi2Tqi4rT4o2J1zT1LoNk4" }],
+      ["expectedMemo", { expectedMemo: "PAYABN:v1:INV-001:0000000000000000" }],
+      ["totalAudCents", { totalAudCents: 11001 }],
+      ["gstCents", { gstCents: 1001 }],
+      ["supplierName", { supplierName: "Other Studio Pty Ltd" }],
+      ["supplierAbn", { supplierAbn: "48 123 123 124" }],
+      ["gstRegistered", { gstRegistered: false }],
+      ["buyerName", { buyerName: "Different Buyer Pty Ltd" }],
+      ["buyerAbn", { buyerAbn: "59 116 151 136" }],
+      ["description", { description: "Modified Service Scope" }],
+      ["audToTokenRate", { audToTokenRate: "0.0002" }],
+      ["issuedDateIso", { issuedDateIso: "2026-12-30T09:00:00.000Z" }],
+    ];
+    expect(mutations).toHaveLength(17);
+    for (const [, patch] of mutations) {
+      expect(computeInvoiceFingerprint({ ...baseSnap, ...patch })).not.toBe(fp1);
+    }
   });
 });
