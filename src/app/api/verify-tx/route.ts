@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
-import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
+import {
+  PayloadTooLargeError,
+  checkRateLimit,
+  extractClientIp,
+  readBodyWithByteLimit,
+} from "@/lib/rate-limit";
 import {
   isValidSolanaAddress,
   validateRecipientForNetwork,
@@ -143,18 +148,17 @@ export async function POST(req: NextRequest) {
 
   let rawText: string;
   try {
-    rawText = await req.text();
-  } catch {
+    rawText = await readBodyWithByteLimit(req, MAX_BODY_BYTES);
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      return NextResponse.json(
+        { ok: false, error: "Request payload exceeds 8 KB limit." },
+        { status: 413 }
+      );
+    }
     return NextResponse.json(
       { ok: false, error: "Unable to read request body." },
       { status: 400 }
-    );
-  }
-
-  if (Buffer.byteLength(rawText, "utf8") > MAX_BODY_BYTES) {
-    return NextResponse.json(
-      { ok: false, error: "Request payload exceeds 8 KB limit." },
-      { status: 413 }
     );
   }
 
@@ -300,7 +304,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // P0-05.1: Mainnet defaults to 'finalized', Devnet defaults to 'confirmed'; invalid values -> HTTP 400
+  // P0-05.1: Mainnet enforces 'finalized' (cannot be downgraded to 'confirmed'); Devnet defaults to 'confirmed'
   let requiredCommitment: "confirmed" | "finalized" =
     network === "mainnet" ? "finalized" : "confirmed";
   if (rawBody.requiredCommitment !== undefined) {
@@ -312,6 +316,16 @@ export async function POST(req: NextRequest) {
         {
           ok: false,
           error: "requiredCommitment must be 'confirmed' or 'finalized'.",
+        },
+        { status: 400 }
+      );
+    }
+    if (network === "mainnet" && rawBody.requiredCommitment !== "finalized") {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Mainnet verification requires 'finalized' commitment and cannot be downgraded to 'confirmed'.",
         },
         { status: 400 }
       );

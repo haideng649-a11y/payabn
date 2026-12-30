@@ -18,20 +18,94 @@ export function resetRateLimitStore(): void {
   buckets.clear();
 }
 
+/**
+ * Extracts client IP preferring platform-injected headers that clients cannot trivially spoof
+ * on Vercel / Cloudflare (`x-vercel-forwarded-for`, `cf-connecting-ip`, `x-real-ip`),
+ * falling back to the rightmost proxy-appended entry of `x-forwarded-for`.
+ */
 export function extractClientIp(req: NextRequest): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
+  const vercelFwd = req.headers.get("x-vercel-forwarded-for")?.trim();
+  if (vercelFwd) {
+    const parts = vercelFwd.split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1]!;
   }
+  const cfIp = req.headers.get("cf-connecting-ip")?.trim();
+  if (cfIp) return cfIp;
+
   const realIp = req.headers.get("x-real-ip")?.trim();
   if (realIp) return realIp;
+
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const parts = forwarded.split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1]!;
+  }
   return "unknown-client";
 }
 
+export class PayloadTooLargeError extends Error {
+  constructor(limitBytes: number) {
+    super(`Request payload exceeds ${limitBytes} byte limit.`);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
 /**
- * Lightweight in-memory sliding-window rate limiter to protect unauthenticated RPC/ABR proxy routes
- * from casual abuse on public deployments.
+ * Streams request body chunks and aborts immediately once `maxBytes` is exceeded,
+ * preventing oversized payloads from being fully buffered into server memory.
+ */
+export async function readBodyWithByteLimit(
+  req: NextRequest,
+  maxBytes: number
+): Promise<string> {
+  const declaredLen = req.headers.get("content-length");
+  if (declaredLen !== null) {
+    const parsedLen = Number(declaredLen);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      throw new PayloadTooLargeError(maxBytes);
+    }
+  }
+
+  if (!req.body) {
+    const fallbackText = await req.text();
+    if (Buffer.byteLength(fallbackText, "utf8") > maxBytes) {
+      throw new PayloadTooLargeError(maxBytes);
+    }
+    return fallbackText;
+  }
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new PayloadTooLargeError(maxBytes);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(merged);
+}
+
+/**
+ * Best-effort per-instance in-memory sliding-window rate limiter.
+ * Note: In multi-instance serverless environments (e.g. Vercel), limits apply per warm instance rather than globally.
  */
 export function checkRateLimit(
   scope: string,
@@ -43,7 +117,6 @@ export function checkRateLimit(
   const key = `${scope}:${clientKey}`;
   const cutoff = nowMs - windowMs;
 
-  // Bounded eviction to prevent unbounded memory growth under IP-spray
   if (buckets.size > MAX_BUCKETS && !buckets.has(key)) {
     for (const [k, entry] of buckets.entries()) {
       const active = entry.timestamps.filter((t) => t > cutoff);

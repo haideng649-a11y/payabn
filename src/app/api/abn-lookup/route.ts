@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { lookupAbnWithFallback } from "@/lib/abn";
-import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
+import {
+  PayloadTooLargeError,
+  checkRateLimit,
+  extractClientIp,
+  readBodyWithByteLimit,
+} from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 4096;
@@ -55,18 +60,17 @@ export async function POST(req: NextRequest) {
 
   let rawText: string;
   try {
-    rawText = await req.text();
-  } catch {
+    rawText = await readBodyWithByteLimit(req, MAX_BODY_BYTES);
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      return NextResponse.json(
+        { ok: false, error: "Request payload exceeds 4 KB limit." },
+        { status: 413 }
+      );
+    }
     return NextResponse.json(
       { ok: false, error: "Unable to read request body." },
       { status: 400 }
-    );
-  }
-
-  if (Buffer.byteLength(rawText, "utf8") > MAX_BODY_BYTES) {
-    return NextResponse.json(
-      { ok: false, error: "Request payload exceeds 4 KB limit." },
-      { status: 413 }
     );
   }
 

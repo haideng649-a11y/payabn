@@ -205,5 +205,36 @@ describe("POST /api/verify-tx Hardened Route Validation & Error Redaction (P0-05
     );
     expect(limitedRes.status).toBe(429);
     expect(Number(limitedRes.headers.get("Retry-After"))).toBeGreaterThan(0);
+
+    // Spoofing the leftmost x-forwarded-for entry does NOT bypass rate limit when rightmost proxy IP is unchanged
+    const spoofedLeftRes = await POST(
+      new NextRequest("https://payabn.example/api/verify-tx", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-forwarded-for": "198.51.100.99, 203.0.113.42",
+        },
+        body: "null",
+      })
+    );
+    expect(spoofedLeftRes.status).toBe(429);
+
+    // Mainnet cannot be downgraded to 'confirmed'
+    resetRateLimitStore();
+    const downgradeRes = await POST(
+      buildJsonRequest(
+        JSON.stringify({
+          network: "mainnet",
+          recipient: validRecipient,
+          tokenSymbol: "USDC",
+          expectedBaseUnits: "1000000",
+          reference: validReference,
+          requiredCommitment: "confirmed",
+        })
+      )
+    );
+    expect(downgradeRes.status).toBe(400);
+    const downgradeBody = await downgradeRes.json();
+    expect(downgradeBody.error).toContain("finalized");
   });
 });
