@@ -6,7 +6,7 @@ PayABN is an **MIT-licensed, 100% non-custodial** open-source toolkit designed t
 
 > **Current Verification Scope (Honest MVP v0.5.2 Boundary)**:
 > - **Live On-Chain Proof**: 3 real transactions verified end-to-end on **Solana Devnet (Native SOL)** via `scripts/devnet_e2e_proof.mjs`.
-> - **SPL (`AUDD` / `USDC`) & Token-2022 (`USDG`) Verification**: Covered by deterministic unit and adversarial test suites (**8 test files, 59/59 passing tests** including `transferCheckedWithFee`, ATA owner hijack, pre-existing ATA `createIdempotent` rejection, Mainnet `finalized`-only lock, streaming payload caps, platform-gated IP rate limiting, ABR Cancelled/size guards, and fee-shortfall detection). Live **Mainnet** micro-settlement verification across `AUDD`, `USDG (Token-2022)`, and `USDC` is scheduled for **Grant Tranche 1**.
+> - **SPL (`AUDD` / `USDC`) & Token-2022 (`USDG`) Verification**: Covered by deterministic unit and adversarial test suites (**9 test files, 61/61 passing tests** including `transferCheckedWithFee`, ATA owner hijack, pre-existing ATA `createIdempotent` rejection, Mainnet `finalized`-only lock, streaming payload & ABR 64 KB caps, platform-gated IP rate limiting, ABR Cancelled guards, safe ledger merge deduplication, and fee-shortfall detection). Live **Mainnet** micro-settlement verification across `AUDD`, `USDG (Token-2022)`, and `USDC` is scheduled for **Grant Tranche 1**.
 > - **Xero CSV Export**: Formatted to Xero AU invoice CSV column conventions (`Tax Inclusive` AUD `UnitAmount`); live sandbox import testing into a real Xero AU organisation is scheduled for **Grant Tranche 2**.
 
 ## Architecture Overview

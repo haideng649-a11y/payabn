@@ -28,6 +28,7 @@ import {
   ExportableInvoiceRecord,
   generateXeroAuCsv,
 } from "@/lib/export";
+import { mergeImportedLedgerEntries } from "@/lib/ledger";
 import { buildInvoiceMemo, computeInvoiceFingerprint } from "@/lib/memo";
 import {
   buildSolanaPayUrl,
@@ -1058,47 +1059,30 @@ export default function PayAbnWorkbenchPage() {
       try {
         const raw = JSON.parse(String(reader.result));
         const validated = validateLedgerImportSchema(raw);
-        // Never trust imported VERIFIED_PAID claims without live on-chain re-verification,
-        // and merge with existing ledger while blocking duplicate (network, txSignature) across different invoices.
-        const existingSigMap = new Map<string, string>();
-        for (const item of ledger) {
-          if (item.txSignature) {
-            existingSigMap.set(`${item.network}:${item.txSignature}`, item.invoiceNo);
-          }
-        }
-        const sanitizedImported: StoredLedgerItem[] = [];
-        let skippedConflicts = 0;
-        let downgradedVerified = 0;
-
-        for (const entry of validated) {
-          if (entry.txSignature) {
-            const sigKey = `${entry.network}:${entry.txSignature}`;
-            const conflictInv = existingSigMap.get(sigKey);
-            if (conflictInv && conflictInv !== entry.invoiceNo) {
-              skippedConflicts += 1;
-              continue;
-            }
-            existingSigMap.set(sigKey, entry.invoiceNo);
-          }
-          if (entry.status === "VERIFIED_PAID") {
-            downgradedVerified += 1;
-          }
-          sanitizedImported.push({
-            ...entry,
-            status: entry.status === "VERIFIED_PAID" ? "UNPAID" : entry.status,
-          });
-        }
-
-        const merged = [...sanitizedImported, ...ledger].slice(0, 100);
-        persistLedger(merged);
-        const notes = [`Merged ${sanitizedImported.length} snapshot(s) into local ledger.`];
-        if (downgradedVerified > 0) {
+        const mergeRes = mergeImportedLedgerEntries(ledger, validated, 100);
+        persistLedger(mergeRes.merged);
+        const notes = [
+          `Merged ${mergeRes.addedCount} new snapshot(s) into local ledger (existing ${ledger.length} entries preserved).`,
+        ];
+        if (mergeRes.downgradedVerifiedCount > 0) {
           notes.push(
-            `${downgradedVerified} imported VERIFIED_PAID entry/entries downgraded to UNPAID pending live on-chain re-verification.`
+            `${mergeRes.downgradedVerifiedCount} imported VERIFIED_PAID entry/entries downgraded to UNPAID pending live on-chain re-verification.`
           );
         }
-        if (skippedConflicts > 0) {
-          notes.push(`Skipped ${skippedConflicts} duplicate txSignature conflict(s).`);
+        if (mergeRes.skippedDuplicateSigCount > 0) {
+          notes.push(
+            `Skipped ${mergeRes.skippedDuplicateSigCount} duplicate txSignature entry/entries.`
+          );
+        }
+        if (mergeRes.skippedDuplicateInvoiceCount > 0) {
+          notes.push(
+            `Skipped ${mergeRes.skippedDuplicateInvoiceCount} duplicate invoice snapshot(s).`
+          );
+        }
+        if (mergeRes.droppedByCapacityCount > 0) {
+          notes.push(
+            `${mergeRes.droppedByCapacityCount} imported entry/entries skipped because local ledger reached its 100-entry ceiling (no existing records evicted).`
+          );
         }
         setLedgerAlert(notes.join(" "));
       } catch (err) {

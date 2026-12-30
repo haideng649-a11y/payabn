@@ -89,6 +89,34 @@ describe("GET/POST /api/abn-lookup Route & ABR Cancelled/Size Guards", () => {
     );
     expect(errRes.source).toBe("LOCAL_MOD89_FALLBACK");
     expect(errRes.message).not.toContain("SECRET_UPSTREAM_MSG");
+
+    // B-01: Streaming 64 KB cap aborts oversized upstream body before remaining chunks are pulled
+    let canceled = false;
+    let chunksPulled = 0;
+    const hugeStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled += 1;
+        controller.enqueue(new Uint8Array(40_000).fill(65));
+        if (chunksPulled >= 5) {
+          controller.close();
+        }
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    const hugeFetch = (async () =>
+      new Response(hugeStream, { status: 200 })) as unknown as typeof fetch;
+
+    const hugeRes = await lookupAbnWithFallback(
+      "59116151136",
+      "test-guid-1234",
+      hugeFetch
+    );
+    expect(hugeRes.source).toBe("LOCAL_MOD89_FALLBACK");
+    expect(hugeRes.message).toContain("64 KB streaming ceiling");
+    expect(canceled).toBe(true);
+    expect(chunksPulled).toBeLessThan(5);
   });
 
   it("gates proxy IP header trust strictly by platform env flags (VERCEL=1 / TRUST_PROXY_HEADERS=1)", () => {

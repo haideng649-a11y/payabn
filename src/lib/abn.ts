@@ -261,15 +261,49 @@ export async function lookupAbnWithFallback(
       };
     }
 
-    const bodyText = await response.text();
-    if (Buffer.byteLength(bodyText, "utf8") > MAX_ABR_RESPONSE_BYTES) {
+    // Stream upstream response body and cancel immediately if it exceeds 64 KB (even without Content-Length)
+    let bodyText = "";
+    if (response.body) {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_ABR_RESPONSE_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            return {
+              validChecksum: true,
+              abn: localCheck.normalized,
+              formattedAbn: localCheck.formatted,
+              source: "LOCAL_MOD89_FALLBACK",
+              message:
+                "Format Check Only (Mod-89) — ABR live response exceeded 64 KB streaming ceiling; Active/GST status not verified.",
+            };
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      bodyText = new TextDecoder("utf-8", { fatal: false }).decode(merged);
+    } else {
       return {
         validChecksum: true,
         abn: localCheck.normalized,
         formattedAbn: localCheck.formatted,
         source: "LOCAL_MOD89_FALLBACK",
         message:
-          "Format Check Only (Mod-89) — ABR live response exceeded size ceiling; Active/GST status not verified.",
+          "Format Check Only (Mod-89) — ABR live response body was empty; Active/GST status not verified.",
       };
     }
     const parsed = parseAbrJsonpResponse(bodyText);
